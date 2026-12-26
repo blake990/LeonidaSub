@@ -1,86 +1,85 @@
-# 警频字幕与战术板
+# Police radio and the dispatch board
 
-[English](police.en.md) · 简体中文
 
-[安装](../README.md#安装) · [播放与渲染](design.zh-CN.md) · [字幕库与警情面板来源](../NOTICE.md#简体中文)
+[Installation](../README.md#installation) · [Playback and rendering](design.md) · [Sources for the subtitles and dispatch board](../NOTICE.md#english)
 
-默认情况下，通缉时显示识别到的警频通报。无星时，只有车内警用电台或附近警员、警车的电台正在接收警频才出字幕。战术板在追捕中收到补充情报才出现，电台安静时保留最近通报。单纯升星不会弹板。
+By default, recognized police calls get captions while you are wanted. At zero stars, captions follow an active in-car scanner or a spatial radio on a nearby officer or police vehicle. During a pursuit, the board opens when a call adds information and keeps the latest reports through radio silence. A change in wanted level alone leaves the board hidden.
 
-按 `\` 打开[设置](settings.zh-CN.md)，在“警务”页选择触发模式。也可修改 `LeonidaSub.toml` 中的 `[police]`。
+Press `\` to open [settings](settings.md) and choose a caption trigger on the Police page. You can also edit `[police]` in `LeonidaSub.toml`.
 
-| `caption_trigger` | 字幕出现条件 |
+| `caption_trigger` | When captions appear |
 | --- | --- |
-| `"auto"` | 通缉期间始终允许新通报和简短回应。无星时跟随接收器，靠近后从当前句开始，离开时隐藏。无法定位接收器时只在通缉中显示。 |
-| `"wanted_only"` | 仅在有通缉星时显示。 |
-| `"always"` | 显示全部识别到的警频，包括玩家听不到的后台通报。 |
+| `"auto"` | New calls and short replies qualify throughout a pursuit. At zero stars, entering range shows the current line and leaving range hides it. If the receiver data is unavailable, only wanted calls qualify. |
+| `"wanted_only"` | Only while you have wanted stars. |
+| `"always"` | All recognized calls, including silent background reports. |
 
-新键优先。只有旧键 `show_ambient_captions` 时，`true` 对应 `always`，`false` 对应 `wanted_only`。两个键都没有时使用 `auto`。
+The new key takes precedence. If only the old `show_ambient_captions` key is present, `true` selects `always` and `false` selects `wanted_only`. With neither key present, the default is `auto`.
 
-即使身处安全屋，后台录音也可能继续播放，前台混音计数也可能一直为正。无星时，自动模式只接受能确认来自所乘车辆的前台警频。仅知道玩家在车里，或只有行人的前台声音，都不足以显示字幕。附近的空间接收器单独判断。通缉星闪烁时，附近没有接收器也能更新字幕和战术板。
+Even in a safehouse, background playback can advance and the foreground mix can stay bound. At zero stars, Auto accepts foreground radio audio only when it can confirm the source is your vehicle. Occupancy alone or a pedestrian foreground sound is insufficient. Nearby spatial receivers qualify independently. While wanted stars flash, captions and the board still update without a nearby receiver.
 
-附近警员直接说的话走 `[npc]` 头顶字幕，受距离、屏幕位置、视线选项和人数上限约束。远处或被遮挡的警员只有通过警频播报时才可能出现在警频栏。警频与头顶字幕各自开关，已由警频接管的同一段语音即使被无星设置或警频开关隐藏，也不会转到头顶。
+Nearby officers speaking in person use the overhead captions under `[npc]`. Distance, screen position, the optional line-of-sight check and the speaker limit apply. A distant or obscured officer can still appear in the police channel over the radio. The two channels have separate controls. Speech already handled by the scanner stays off the overhead channel even if you hide police captions or filter zero-star calls.
 
-## 游戏内检查
+## In-game checks
 
-回到游玩画面，按 **End** 查看布局，再按一次回到实时播报。**Page Up** 控制总开关，**Page Down** 切换译文和双语。按 **Pause** 请求诊断快照。**Insert** 是 ViceHook 的默认重载键，会重新加载所有插件。
+During gameplay, press **End** to preview the layout. Press it again to return to live captions. **Page Up** toggles the overlay. **Pause** requests a diagnostic snapshot. **Insert** reloads all plugins with the default ViceHook binding.
 
-| 现象 | 查看插件目录里的 `LeonidaSub.probe.log` |
+| Symptom | What to check in `LeonidaSub.probe.log` beside the plugin |
 | --- | --- |
-| 切换插件后没有反应 | 看最新的 `ViceHook: hook=` 启动行。1.0.2.1 完整匹配时有 `anchors=25/25` 和插件版本。 |
-| 预览或字幕不可见 | 找 `Overlay: host OK backend=` 和 `[OVERLAY_ERR]`。确认游戏在前台，`render.opacity` 大于 0.01。 |
-| 警频无字幕 | 看 `DB Ready` 是否有 `police=true`，`[M3]` 是否有活动语音，`[M3_HIT]` 是否命中。检查 `police.display` 和 `show_caption`。 |
-| 无星时排查警频 | 按 **Pause** 或开启 `probe_mode`。`[M3]` 中的 `audible=fe` 表示车内接收，`pos` 表示附近的空间接收器，`none` 表示没有符合条件的接收器，`unavailable` 表示定位或读取失败。`[M3_AMBIENT]` 记录被过滤的通报。 |
-| 漏掉警员的简短回应 | 开启 `probe_mode`，记录时间、星级、`via`、`wave`、时长和当时听到的内容。无线电看 `[M3_START]`、`[M3_HIT]` 或 `[M3_MISS]`。当面说话看 `[M2_NPC_EXACT]`、`[M2_NPC_OFFICER]` 或 `[M2_NPC_MISS]`。 |
-| 字幕时机异常 | `[M3_WAIT]` 表示等待起播。看 `[M3_START]` 里的 `clock`、`elapsed_ms` 和 `wait_s`，再比对同一 `wave` 的 `[M3_HIT]` 和 `[M3_DRAW]`。`sound_ms` 是录音总长。 |
-| 听到播报却没有战术板 | `W` 表示原生通缉等级。仅阶段变化或普通呼叫时，`card=false` 正常。收到额外情报且仍在通缉时检查 `show_status_card`。 |
-| 画面和日志看似对不上 | `[M3_DRAW]` 在图层组合变化或手动诊断时记录。预览带 `preview=true`，退出后再核实实况。 |
+| Nothing happens after replacing the plugin | Find the latest `ViceHook: hook=` startup line. A full match on build 1.0.2.1 shows `anchors=25/25` and the plugin version. |
+| Preview or captions missing | Look for `Overlay: host OK backend=` and `[OVERLAY_ERR]`. Keep the game in the foreground and check that `render.opacity` exceeds 0.01. |
+| Police speech has no captions | Check `DB Ready` for `police=true`, `[M3]` for active speech and `[M3_HIT]` for a match. Check `police.display` and `show_caption`. |
+| Checking calls at zero stars | Press **Pause** or enable `probe_mode`. In `[M3]`, `audible=fe` means in-car reception, `pos` means a nearby spatial receiver, `none` means no receiver qualifies, and `unavailable` indicates a missing signature or failed read. `[M3_AMBIENT]` records filtered calls. |
+| A brief officer reply is missing | Enable `probe_mode`. Record the time, wanted level, `via`, `wave`, duration and words you heard. Check `[M3_START]`, `[M3_HIT]` or `[M3_MISS]` for radio calls and `[M2_NPC_EXACT]`, `[M2_NPC_OFFICER]` or `[M2_NPC_MISS]` for nearby speakers. |
+| Captions appear at the wrong time | `[M3_WAIT]` means playback is pending. Check `clock`, `elapsed_ms` and `wait_s` in `[M3_START]`, then compare `[M3_HIT]` for the same `wave` with `[M3_DRAW]`. `sound_ms` is the recording length. |
+| A call plays without a board | `W` is the game’s wanted level. A phase change or a routine call can produce `card=false`. If a report adds information during an active pursuit, check `show_status_card`. |
+| The log and screen seem to disagree | `[M3_DRAW]` records changes to the set of visible layers and manual snapshots. The preview sets `preview=true`. Leave the preview before checking live calls. |
 
-### 怎样读 `[M3_RX]`
+### Reading `[M3_RX]`
 
-在步行、上车和远离警车时各按一次 **Pause**，对照同一时间的 `[M3]` 和 `[M3_RX]`。
+Press **Pause** on foot, inside a vehicle and away from police vehicles. Compare `[M3]` and `[M3_RX]` at each timestamp.
 
-- 先看 `reason`。`vehicle_fe` 表示前台声音来自所乘车辆。`vehicle_pos` 和 `ped_pos` 分别表示附近车辆和行人的空间接收器。
-- 缺少玩家对象（`vehicle=no_player`）或无法读取所乘车辆（`vehicle=unavailable`）时，只排除前台接收。若因此过滤通报，日志会显示 `reason=no_player` 或 `reason=vehicle_unavailable`。
-- `fe` 和 `pos` 是混音绑定数。即使 `fe=1`，`ped_fe_only`、`other_vehicle` 或 `stopping` 也可能让字幕保持隐藏。`raw_local_fe` 统计主角身上可解析的前台句柄，`local_fe` 只统计通过声音状态检查的句柄。
-- `path` 是抽样路径，可能与 `reason` 不同。`listener_m` 是该接收器到最近有效监听点的距离，按米取整。空间接收超出 `max_m` 时会被排除（`out_of_range`），没有有效监听点时记为 `no_listener`。`db` 是配置音量，`request` 是请求标志。日志无法测量最终输出音量。
+- Start with `reason`. `vehicle_fe` identifies foreground sound from your vehicle. `vehicle_pos` and `ped_pos` identify spatial receivers on a nearby vehicle and pedestrian, respectively.
+- A missing player object (`vehicle=no_player`) or unresolved vehicle (`vehicle=unavailable`) rules out foreground reception only. If this blocks a call, the log shows `reason=no_player` or `reason=vehicle_unavailable`, respectively.
+- `fe` and `pos` count mix bindings. Even with `fe=1`, `ped_fe_only`, `other_vehicle` or `stopping` can keep captions hidden. `raw_local_fe` counts decodable foreground handles on your character. `local_fe` counts those that pass the sound checks.
+- `path` identifies one sample and can differ from `reason`. `listener_m` gives the distance to the nearest active listener, rounded to metres. Spatial receivers beyond `max_m` are excluded (`out_of_range`). `no_listener` means no valid listener was found. `db` gives the configured volume and `request` the request flags. The log cannot measure final output volume.
 
-## 信息何时出现
+## What appears and when
 
-- 车台和警频都按实际播报出字幕，分别位于原生对白的上方和下方。切到双语时，译文在上，原文在下。
-- 目击、失去目视、最后位置、载具和人员描述来自警频标注。待核实的消息保留来源或不确定性。单位目的地与嫌疑人位置分别记录。
-- 警星由游戏显示。单纯的调度阶段变化不会生成空板。时间表示消息距今多久，超过一分钟按分钟显示。地点和行进情况来自不同通报时，分行显示各自的时间。
-- `[police]` 中的 `keep_intel_until_clear` 默认为 `true`。位置、车辆、人员、风险和每个单位的最近通报一直保留，直到有新消息更正、明确撤回或追捕结束。旧配置会自动采用这个默认值。
-- 默认 30 秒没有新目击时，彩色信号会换成时钟。收到新的衣着或车辆描述不会让旧目击重新高亮。单位通报 20 秒后也换成时钟。重大事件横幅独立显示 6.5 秒（`major_event_duration_sec`）。
-- 设 `keep_intel_until_clear = false` 恢复定时清除。单条情报默认保留 45 秒（`fact_expire_sec`），整板无新情报 30 秒后收起（`status_idle_timeout_sec`），单位通报保留 20 秒（`deployment_duration_sec`）。保留情报时，前两项中较短的时限控制目击高亮，第三项控制单位高亮。
-- 消星后战术板立即清空，当前通报的余句按无星模式处理。升星时仍在排队的通报照常显示，已在无星时起播且仍无接收器的静默旧句不会补播。
-- `show_caption`、`show_status_card` 和 `show_major_event_banner` 各自控制字幕、状态板和事件提示。设 `display = "off"` 可关闭整个警频频道。
+- Both radio channels follow the current speech. Car radio appears above the game’s dialogue and police radio below it.
+- Dispatch annotations supply sightings, loss of visual contact, last known locations, vehicles and descriptions of people. Unconfirmed reports retain their source or uncertainty. Unit destinations and suspect locations are tracked separately.
+- The game draws wanted stars. A dispatch phase alone leaves the board hidden. Report ages switch from seconds to minutes after one minute. Location and movement from separate calls can have separate rows and timestamps.
+- `keep_intel_until_clear` defaults to `true` in `[police]`, including for older configurations. Locations, vehicles, people, risks and the latest report from each unit stay until a correction, a withdrawal or the end of the pursuit.
+- By default, a clock replaces the colored indicator 30 seconds after a sighting. New clothing or vehicle details cannot light up an older sighting again. A unit report switches to a clock after 20 seconds. Event banners have their own 6.5-second timer (`major_event_duration_sec`).
+- Set `keep_intel_until_clear = false` to remove individual facts after 45 seconds (`fact_expire_sec`), close the board after 30 seconds without new reports (`status_idle_timeout_sec`) and remove unit reports after 20 seconds (`deployment_duration_sec`). When reports are retained, the shorter of the first two timers controls the sighting highlight. The third controls unit highlights.
+- The board clears as soon as you lose your wanted level. The zero-star trigger applies to the rest of the current call. Queued calls can start during a new pursuit. A silent call that started earlier and still has no receiver stays hidden.
+- `show_caption`, `show_status_card` and `show_major_event_banner` control captions, the board and event banners separately. Set `display = "off"` to disable the entire police channel.
 
-## 识别路径
+## Matching a recording
 
-| 对象 | 读取和校验 |
+| Object | Fields and checks |
 | --- | --- |
-| Scanner | `+0x5390` 报告指针表，`+0x5398/0x539A` 为数量和容量。报告 `+0x54 == 5` 时取 `+0x70` 的句子。 |
-| Sentence | `+0x78` 短语指针表，`+0x80/0x82` 为数量和容量。校验 `+0x88` 的当前索引。 |
-| Phrase | 语音短语虚表 RVA `0x631D310`，状态 `+0x54 == 5`。只有该类型的 `+0x260` 才按活动语音读取。 |
-| Active speech | `+0x214 == 5`，播放器在 `+0x1C8`。排除预加载和已结束的实例。 |
-| Player | `+0xA38` 是音频编号。对声音句柄核验桶数、容量、槽号、代次、语音类型和播放状态。 |
-| Speech sound | 虚表 RVA `0x65F93A0`。`+0x114/0x118` 记录已播毫秒数和总时长，`+0x128` 是请求下标。 |
+| Scanner | The report pointer array is at `+0x5390`. Count and capacity are at `+0x5398/0x539A`. When the report has `+0x54 == 5`, read its sentence at `+0x70`. |
+| Sentence | The phrase pointer array is at `+0x78`, with count and capacity at `+0x80/0x82`. Validate the current index at `+0x88`. |
+| Phrase | Require speech phrase vtable RVA `0x631D310` and state `+0x54 == 5`. Only this type uses `+0x260` for active speech. |
+| Active speech | Require `+0x214 == 5` and read the player at `+0x1C8`. Exclude preloaded and finished instances. |
+| Player | Read the audio ID at `+0xA38`. Validate the sound handle against the bucket count, capacity, slot, generation, speech type and playback state. |
+| Speech sound | The vtable RVA is `0x65F93A0`. Elapsed and total milliseconds are at `+0x114/0x118`. The request index is at `+0x128`. |
 
-警频有三条直接来源。报告当前语音短语记为 `Phrase`，Scanner 在 `+0x53A0` 登记的独立语音记为 `OneShot`，专用实体 `+0x248` 的语音记为 `Scanner`。同一实例只采一次。三者都可以匹配没有说话人或事件标注的录音。没有可播放实例且有星或有报告时，再从活动语音池查找所有者为 `+0x248` 的语音，`SpeechPool` 还要求警频说话人或结构化标注。[偏移与调用点](m0-offsets.md)列出了登记路径。
+The three direct sources are the current report phrase (`Phrase`), standalone speech registered at `+0x53A0` (`OneShot`) and the scanner's own entity at `+0x248` (`Scanner`). Each speech instance is counted once. All three can match recordings without speaker or event labels. When none is playing and a wanted level or report exists, `SpeechPool` checks only speech owned by `+0x248` and requires a police speaker label or structured annotation. See [offsets and call sites](m0-offsets.md).
 
-旧日志里的 `via=Auxiliary` 来自相邻全局对象的共享语音实体。路人、脚本和部分警频都可以使用它。仅凭该标记、`playing=1` 或 `W=0` 无法认定是警员回应。共享实体上的警频仍能通过报告或登记表识别。
+Older logs used `via=Auxiliary` for a shared speech entity in an adjacent global object. Pedestrians, scripts and some radio calls use it. Neither that label nor `playing=1` or `W=0` identifies an officer reply. The report and registration paths can still pick up scanner calls on the shared entity.
 
-附近人物先查 NPC 库。未命中时，插件用声音容器、声优、录音编号和时长向警库查询，要求警员标注、有效字幕和实际播放进度。NPC 库同号、声优与容器冲突或录音不唯一时跳过。命中只显示头顶字幕，不写入战术板。
+For nearby speakers, the plugin checks the NPC library first. On a miss, it looks up the container, voice, wave and duration in the police library. An officer match requires suitable metadata, a valid cue and live playback progress. Conflicting voice or container information, an overlapping NPC stream or an ambiguous recording prevents a fallback. Overhead captions never update the dispatch board.
 
-独立警频和附近警员的同号录音先按已知音频库筛选，时长相差 150 毫秒以内的候选须唯一。无法确定音频库时，多候选录音还要求误差不超过 1 毫秒。头顶回退在未知音频库时对单候选也要求误差不超过 1 毫秒。缺少时长时，只有警频的单候选可以继续匹配。
+For standalone scanner speech and nearby officers, a known bank narrows the search. Only one candidate may fall within 150 ms of the sound's duration. Without a bank, a stream with multiple recordings also requires a match within 1 ms. The same 1 ms rule applies to single recordings during overhead fallback without a bank. Only a single scanner recording can match without a duration.
 
-短语和活动语音都进入状态 5 后，录音仍可能排队。完整匹配声音池时，插件等待同一代声音实例的已播时间大于零，跳过无效值。字幕按当前进度进入和退出对应的时间段，句间留白。进度停住时保持当前句，向前跳时直接取对应句。每段录音只提交一次情报。游戏版本缺少声音池定位点时才用本地计时，日志标为 `clock=local`。
+Both the phrase and the active speech can reach state 5 while audio is still queued. With sound pool support, the plugin waits for a valid positive playback position from the same sound generation. It selects the cue at that position, respects gaps, holds a stalled line and skips past missed lines on a seek. Each recording applies its report once. A game build missing the sound pool anchors uses a local timer, logged as `clock=local`.
 
-现场样本的当前索引为 1，共 2 个短语。播放器和请求都给出 `A978FF02`，声音槽 582、请求 15、进度 882/2940 ms。低 29 位 `0978ff02` 对应 `audio_68c21000_0978ff02`，标注为 `wantedPhase=reported`。同号音频按时长区分，无法唯一确定时跳过。回归样本覆盖跨库重号 `193af0ca` 和同库后缀变体 `0d94db51`。
+In one live sample, the current index was 1 of 2 phrases. The player and request both returned `A978FF02` at sound slot 582, request 15 and 882/2940 ms. The low 29 bits `0978ff02` mapped to `audio_68c21000_0978ff02` with `wantedPhase=reported`. When IDs collide, the plugin uses duration and skips any remaining ambiguity. Regression fixtures cover ID `193af0ca` shared across libraries and suffix variants of `0d94db51` within one library.
 
-## 本地回归
+## Local regression tests
 
-Windows x64 上可用 Rust、Python 3.12 和 Windows SDK 运行合成测试。第二条命令加载实际 DLL，使用隔离桌面和脚本创建的临时库。
+Run the synthetic tests on Windows x64 with Rust, Python 3.12 and the Windows SDK. The second command loads the actual DLL on an isolated desktop using a temporary database created by the script.
 
 ```text
 cargo build --release --locked -p leonida-asi
@@ -88,10 +87,10 @@ python scripts/smoke_asi.py target/release/LeonidaSub.dll
 cargo test --workspace --locked --release
 ```
 
-额外验证可设置 `LEONIDASUB_TEST_GAME_EXE` 指向本地 1.0.2.1 可执行文件，`LEONIDASUB_TEST_DB_DIR` 指向四路 GameSub 库，再运行 Rust 测试。将该目录作为第二个位置参数传给 `smoke_asi.py` 可复核真实库。测试接口模拟 12 个音频地址（`anchors=12/25`）。缺少玩家对象时，模拟乘车也无法触发前台字幕，范围内的有效空间警频仍可显示。Rust 测试验证声源与所乘车辆精确匹配时允许前台接收。
+For additional Rust tests, set `LEONIDASUB_TEST_GAME_EXE` to a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` to a four-channel GameSub directory. Pass that directory as the second positional argument to `smoke_asi.py` to check the real database. The fixture simulates 12 audio addresses (`anchors=12/25`). Without a player object, simulated occupancy alone must leave foreground captions hidden. An active spatial receiver in range still qualifies. Rust tests verify foreground reception when the sound owner matches the occupied vehicle exactly.
 
-其余测试覆盖常驻前台绑定、停止中的声音请求、进出空间接收范围、配置保存、渲染后端热切换、未登记的共享语音、无报告的独立警频、排队、进度停顿、短暂失采、句间空白、情报保留与撤回、消星、预览、暂停、重载和卸载。用 `python scripts/audit_officers.py <原版库目录> 38495C41 F1AFCF0F` 可检查警员录音来源和指定编号在两库中的候选数。
+Other tests cover persistent foreground bindings, stopping sound requests, moving out of and back into radio range, saved settings, live renderer changes, unregistered shared speech, standalone calls without reports, queued speech, stalled playback, missed samples, gaps between lines, retained and withdrawn reports, clearing a pursuit, preview, pause, reload and unload. Run `python scripts/audit_officers.py <original-GameSub-dir> 38495C41 F1AFCF0F` to check officer sources and count candidates for specific IDs in both libraries.
 
-`python scripts/probe_rvas.py --exe <game-exe> verify-all` 使用 Capstone 检查 22 组运行时特征码、5 组诊断特征码和 17 处音频引用。实际游戏启动后，`python scripts/smoke_asi.py --verify-log <probe.log>` 检查当前版本和 25 个定位点。有播报后加 `--require-dispatch`，检查最近一次启动后的语音进度、同一音频的字幕匹配和非预览字幕图层。日志无法衡量扬声器的延迟，声画同步和位置还需在游戏里核对。
+Run `python scripts/probe_rvas.py --exe <game-exe> verify-all` to check 22 runtime signatures, 5 diagnostic signatures and 17 audio references with Capstone. After starting the game, run `python scripts/smoke_asi.py --verify-log <probe.log>` to check the plugin version and 25 resolved addresses. After a call, add `--require-dispatch` to check for audio progress, a matching recording and a live caption layer since the latest startup. Check audible timing and placement in the game. The log cannot measure speaker latency.
 
-[原始采集与字段说明](m0-analysis.md) · [备份、安装和回退](releasing.zh-CN.md)
+[Playback observations and fields](m0-analysis.md) · [Backup, installation and rollback](releasing.md)

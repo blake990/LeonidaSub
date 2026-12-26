@@ -135,8 +135,7 @@ fn synthetic_multilang_and_all_key_lookups() {
     let langs = discover_languages(&root);
     assert_eq!(langs, vec!["zh-Hans".to_string(), "zh-Hant".to_string()]);
 
-    let db = SubtitleDatabase::open(&root, "zh-Hans").unwrap();
-    assert_eq!(db.stats.active_language, "zh-Hans");
+    let db = SubtitleDatabase::open(&root).unwrap();
     assert!(!db.police.loaded);
 
     // Music lookups + lyrics panel
@@ -162,7 +161,7 @@ fn synthetic_multilang_and_all_key_lookups() {
     assert_eq!(panel.active_index, Some(1));
     assert_eq!(panel.lines.len(), 2);
     let active_line = panel.lines.iter().find(|l| l.is_active).unwrap();
-    assert_eq!(active_line.translated, "第二句");
+    assert_eq!(active_line.source, "Line 2");
     assert!((active_line.progress - 0.5).abs() < 0.01);
 
     // Radio lookups
@@ -175,8 +174,8 @@ fn synthetic_multilang_and_all_key_lookups() {
     assert_eq!(db.radio.get_by_wave_name("RADIO_DK_01").unwrap().0, r_idx);
     assert_eq!(db.radio.get_by_trackid(10001).unwrap().0, r_idx);
     assert_eq!(
-        db.radio.lookup_cue_at(r_idx, 3.0).unwrap().translated,
-        "欢迎回来！"
+        db.radio.lookup_cue_at(r_idx, 3.0).unwrap().source,
+        "Welcome back!"
     );
     assert!(db.radio.lookup_cue_at(r_idx, 6.0).is_none());
 
@@ -199,7 +198,7 @@ fn synthetic_multilang_and_all_key_lookups() {
         n_idx
     );
     assert_eq!(db.npc.get_by_audio_id("audio_npc_1").unwrap().0, n_idx);
-    assert_eq!(db.npc.track_cues(n_track)[0].translated, "小心！");
+    assert_eq!(db.npc.track_cues(n_track)[0].source, "Watch out!");
 
     let _ = fs::remove_dir_all(&root);
 }
@@ -257,7 +256,7 @@ fn radio_station_resolve_npc_cue_at_and_police_metadata() {
         .unwrap();
     }
 
-    let db = SubtitleDatabase::open(&root, "zh-Hans").unwrap();
+    let db = SubtitleDatabase::open(&root).unwrap();
     assert_eq!(
         db.radio.resolve_station_name_by_bank_hash(0x06600681),
         Some("Afrobank FM")
@@ -272,9 +271,9 @@ fn radio_station_resolve_npc_cue_at_and_police_metadata() {
     );
 
     let (_, npc_track) = db.npc.get_by_audio_id("npc_multi").unwrap();
-    assert_eq!(db.npc.cue_at(npc_track, 1.0).unwrap().translated, "第一句");
+    assert_eq!(db.npc.cue_at(npc_track, 1.0).unwrap().source, "First");
     assert!(db.npc.cue_at(npc_track, 2.5).is_none());
-    assert_eq!(db.npc.cue_at(npc_track, 4.0).unwrap().translated, "第二句");
+    assert_eq!(db.npc.cue_at(npc_track, 4.0).unwrap().source, "Second");
 
     assert!(db.police.loaded);
     let (kind, pol_track) = db.police.lookup_any_u32(0x0BADF00D).unwrap();
@@ -337,24 +336,14 @@ fn partial_translations_ignore_unusable_files_and_fall_back_per_channel() {
         .unwrap();
     assert_eq!(discover_languages(&root), ["de", "zh-Hans", "zh-Hant"]);
     {
-        let db = SubtitleDatabase::open(&root, "zh-Hant").unwrap();
-        assert_eq!(db.stats.active_language, "zh-Hant");
-        assert_eq!(db.stats.channel_languages["music"], "zh-Hant");
-        assert_eq!(db.stats.channel_languages["police"], "zh-Hans");
+        let db = SubtitleDatabase::open(&root).unwrap();
         assert_eq!(
-            db.music.build_lyrics_panel(0, "radio", 1.0, 3).lines[0].translated,
-            "測試"
+            db.music.build_lyrics_panel(0, "radio", 1.0, 3).lines[0].source,
+            "Test"
         );
         assert_eq!(
-            db.police.resolve_dispatch(0x333, None).unwrap().cues[0].translated,
-            "警频"
-        );
-        assert_eq!(
-            SubtitleDatabase::open(&root, "missing")
-                .unwrap()
-                .stats
-                .active_language,
-            "zh-Hans"
+            db.police.resolve_dispatch(0x333, None).unwrap().cues[0].source,
+            "Test"
         );
     }
     fs::remove_dir_all(root).unwrap();
@@ -493,11 +482,11 @@ fn officer_fallback_requires_consistent_identity_duration_and_metadata() {
             .resolve_one_shot(&npc, container, [0, 0], wave, ms)
             .map(|t| t.cues[0].source.clone())
     };
-    assert_eq!(one_shot(0, 0x11, None).as_deref(), Some("shared with npc"));
-    assert_eq!(one_shot(0, 0x17, None).as_deref(), Some("missing metadata"));
+    assert_eq!(one_shot(0, 0x11, None).as_deref(), Some("Shared with npc"));
+    assert_eq!(one_shot(0, 0x17, None).as_deref(), Some("Missing metadata"));
     assert_eq!(one_shot(0, 0x10, None), None);
     assert_eq!(one_shot(0, 0x10, Some(1154)), None);
-    assert_eq!(one_shot(0xaa, 0x10, Some(1154)).as_deref(), Some("first"));
+    assert_eq!(one_shot(0xaa, 0x10, Some(1154)).as_deref(), Some("First"));
     assert_eq!(one_shot(0xcc, 0x13, None), None);
     assert_eq!(one_shot(0, 0x13, Some(2000)), None);
     let lookup = |container, voices, wave, ms| {
@@ -507,19 +496,19 @@ fn officer_fallback_requires_consistent_identity_duration_and_metadata() {
     };
     assert_eq!(
         lookup(0xaa, [0xbb, 0], 0xe0000010, Some(1159)).as_deref(),
-        Some("first")
+        Some("First")
     );
     assert_eq!(
         lookup(0, [0, 0xee], 0x10, Some(1154)).as_deref(),
-        Some("second")
+        Some("Second")
     );
     assert_eq!(
         lookup(0, [0, 0], 0x10, Some(1999)).as_deref(),
-        Some("third")
+        Some("Third")
     );
     assert_eq!(
         lookup(0xaa, [0, 0], 0x13, Some(1150)).as_deref(),
-        Some("only")
+        Some("Only")
     );
     for (container, voices, wave, ms) in [
         (0, [0, 0], 0x10, Some(1154)),
@@ -605,9 +594,13 @@ fn real_dispatch_facts_follow_verified_rules_across_recordings() {
         {
             continue;
         }
-        let mut fsm = leonida_db::PoliceDispatchFsm::default();
+        let mut fsm = leonida_db::PoliceDispatchFsm::new(leonida_core::PoliceLayoutConfig {
+            show_status_card: true,
+            show_major_event_banner: true,
+            ..Default::default()
+        });
         fsm.set_wanted_level(2);
-        fsm.apply_annotation(raw, None, None, 0.0);
+        fsm.apply_annotation(raw, None, 0.0);
         let state = fsm.snapshot();
         let rule = &data["confirmed"]["events"][0]["native_rule_name"];
         let effects = if ui["application_scope"] == "composed_only" {
@@ -625,7 +618,7 @@ fn real_dispatch_facts_follow_verified_rules_across_recordings() {
                 assert!(state
                     .deployments
                     .iter()
-                    .any(|unit| unit.stage_label == "已下令响应"));
+                    .any(|unit| unit.stage_label == "Ordered"));
                 ordered = true;
             }
             if !multiple
@@ -633,13 +626,12 @@ fn real_dispatch_facts_follow_verified_rules_across_recordings() {
                 && values["kind"] == "officer_down"
             {
                 assert!(state.major_event.visible);
-                assert_eq!(state.major_event.title, "多名警员倒地");
+                assert_eq!(state.major_event.title, "Multiple officers down");
                 multiple = true;
             }
-            if !specific && effect["target"] == "threat" && values["label"] == "武装嫌犯" {
+            if !specific && effect["target"] == "threat" && values["label"] == "Armed" {
                 if let Some(class) = values["weaponClass"].as_str() {
                     assert!(state.threat_tags.iter().any(|tag| tag == class));
-                    assert!(!state.threat_tags.iter().any(|tag| tag == "武装嫌犯"));
                     specific = true;
                 }
             }
@@ -655,9 +647,9 @@ fn real_dispatch_facts_follow_verified_rules_across_recordings() {
                         param["slot_name"] == "a crime"
                             && param["value_basis"] == "verified_original_grammar_expansion"
                     })
-                    .and_then(|param| param["value_zh"].as_str())
+                    .and_then(|param| param["value"].as_str())
                 {
-                    assert_eq!(state.visual_headline, format!("疑似关联 · {crime}"));
+                    assert_eq!(state.visual_headline, format!("Possible link · {crime}"));
                     incident = true;
                 }
             }
@@ -683,11 +675,9 @@ fn real_gamesub_db_benchmark_and_coverage() {
         return;
     }
 
-    let db = SubtitleDatabase::open(real_path, "zh-Hans").unwrap();
+    let db = SubtitleDatabase::open(real_path).unwrap();
     println!(
-        "REAL DB STATS: lang={} avail={:?} load_ms={} | music={}/{} | radio={}/{} | npc={}/{} | police_loaded={}",
-        db.stats.active_language,
-        db.stats.available_languages,
+        "REAL DB STATS: load_ms={} | music={}/{} | radio={}/{} | npc={}/{} | police_loaded={}",
         db.stats.load_ms,
         db.stats.music_tracks,
         db.stats.music_cues,
@@ -754,12 +744,15 @@ fn real_gamesub_db_benchmark_and_coverage() {
         assert!(!tr.cues.is_empty());
         assert!(tr.ui_annotation.is_some());
 
-        let mut fsm = leonida_db::PoliceDispatchFsm::default();
+        let mut fsm = leonida_db::PoliceDispatchFsm::new(leonida_core::PoliceLayoutConfig {
+            show_status_card: true,
+            show_major_event_banner: true,
+            ..Default::default()
+        });
         fsm.set_wanted_level(2);
         fsm.apply_annotation(
             tr.ui_annotation.as_deref().unwrap(),
             Some(&tr.cues[0].source),
-            Some(&tr.cues[0].translated),
             tr.duration_sec,
         );
         let snap = fsm.snapshot();
@@ -767,7 +760,6 @@ fn real_gamesub_db_benchmark_and_coverage() {
         assert_eq!(snap.location_text, None);
         assert_eq!(snap.deployments.len(), 1);
         assert_eq!(snap.deployments[0].unit_label, "6-2-9");
-        assert_eq!(snap.deployments[0].direction.as_deref(), Some("大鹅礁岛"));
 
         let (_, tr2) = db
             .police
@@ -776,14 +768,9 @@ fn real_gamesub_db_benchmark_and_coverage() {
         fsm.apply_annotation(
             tr2.ui_annotation.as_deref().unwrap(),
             Some(&tr2.cues[0].source),
-            Some(&tr2.cues[0].translated),
             tr2.duration_sec,
         );
         let snap2 = fsm.snapshot();
-        assert_eq!(
-            snap2.suspects[0].clothing.top.as_deref(),
-            Some("棕色 · 开衫")
-        );
         assert_eq!(snap2.suspects[0].clothing.top_color_hex, Some(0x7A4B2A));
     }
 
@@ -818,18 +805,8 @@ fn real_zh_hant_uses_the_available_pack_for_each_channel() {
     {
         return;
     }
-    let db = SubtitleDatabase::open(dir, "zh-Hant").unwrap();
-    eprintln!(
-        "Channel languages {:?} ({} ms)",
-        db.stats.channel_languages, db.stats.load_ms
-    );
-    assert_eq!(db.stats.channel_languages["music"], "zh-Hant");
-    if !dir
-        .join("police/unified.subtitles.zh-Hant.sqlite")
-        .is_file()
-    {
-        assert_eq!(db.stats.channel_languages["police"], "zh-Hans");
-    }
+    let db = SubtitleDatabase::open(dir).unwrap();
+    eprintln!("Loaded DB in {} ms", db.stats.load_ms);
     assert!(db.stats.police_loaded);
     assert!(db.police.tracks.is_empty());
     assert!(!db

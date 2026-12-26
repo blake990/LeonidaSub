@@ -1,24 +1,28 @@
-//! DirectWrite font discovery (including runtime custom font loading) and outlined text helpers.
+//! DirectWrite font discovery (including runtime custom font loading), cached formats, and outlined text helpers.
 
 use crate::hdr::DisplayColorInfo;
 use anyhow::{Context, Result};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
     IDWriteFontCollection1, IDWriteTextFormat, IDWriteTextLayout, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_RANGE, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
+
 /// Helper to create a solid color brush from an `ID2D1DeviceContext`.
 #[inline]
 pub fn solid_brush(ctx: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Result<ID2D1SolidColorBrush> {
@@ -27,25 +31,24 @@ pub fn solid_brush(ctx: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> Result<ID2D
     Ok(brush)
 }
 
-const NATIVE_FONT_FALLBACKS: &[&str] = &[
-    "Noto Sans SC",
-    "Source Han Sans SC",
-    "Microsoft YaHei UI",
-    "Segoe UI",
-];
-
-const UI_FONT_FALLBACKS: &[&str] = &[
-    "Source Han Sans SC",
-    "Noto Sans SC",
-    "Microsoft YaHei UI",
-    "Segoe UI",
-];
+const FONT_FALLBACKS: &[&str] = &["Segoe UI", "Bahnschrift", "Roboto Condensed", "Arial"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
     Left,
     Center,
     Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FormatKey {
+    family: String,
+    size_bits: u32,
+    weight: i32,
+    italic: bool,
+    align: u8,
+    wrap: bool,
+    use_custom: bool,
 }
 
 pub struct TextEngine {
@@ -55,6 +58,7 @@ pub struct TextEngine {
     native_family: String,
     ui_family: String,
     english_family: String,
+    format_cache: RefCell<HashMap<FormatKey, IDWriteTextFormat>>,
 }
 
 impl TextEngine {
@@ -78,14 +82,15 @@ impl TextEngine {
             }
         }
 
+        let default_family = pick_installed_font(&dwrite, FONT_FALLBACKS);
         let native_family = native_font_family
             .map(|s| s.to_string())
             .or(custom_family_name)
-            .unwrap_or_else(|| pick_installed_font(&dwrite, NATIVE_FONT_FALLBACKS));
+            .unwrap_or_else(|| default_family.clone());
 
         let ui_family = ui_font_family
             .map(|s| s.to_string())
-            .unwrap_or_else(|| pick_installed_font(&dwrite, UI_FONT_FALLBACKS));
+            .unwrap_or_else(|| default_family.clone());
 
         let english_family = pick_installed_font(
             &dwrite,
@@ -99,6 +104,7 @@ impl TextEngine {
             native_family,
             ui_family,
             english_family,
+            format_cache: RefCell::new(HashMap::default()),
         })
     }
 
@@ -114,6 +120,9 @@ impl TextEngine {
         &self.english_family
     }
 
+    /// Return a cached `IDWriteTextFormat` for the requested properties.
+    /// Callers that mutate trimming/line-spacing/paragraph alignment should clone via
+    /// `create_format_uncached` so cached entries remain clean.
     #[allow(clippy::too_many_arguments)]
     pub fn create_format(
         &self,
@@ -125,8 +134,49 @@ impl TextEngine {
         wrap: bool,
         use_custom_collection: bool,
     ) -> Result<IDWriteTextFormat> {
+        let clamped_size = size_px.max(8.0);
+        let key = FormatKey {
+            family: family.to_owned(),
+            size_bits: clamped_size.to_bits(),
+            weight: weight.0,
+            italic,
+            align: align as u8,
+            wrap,
+            use_custom: use_custom_collection && self.custom_collection.is_some(),
+        };
+        if let Some(cached) = self.format_cache.borrow().get(&key) {
+            return Ok(cached.clone());
+        }
+        let format = self.create_format_uncached(
+            family,
+            clamped_size,
+            weight,
+            italic,
+            align,
+            wrap,
+            use_custom_collection,
+        )?;
+        let mut cache = self.format_cache.borrow_mut();
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, format.clone());
+        Ok(format)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_format_uncached(
+        &self,
+        family: &str,
+        size_px: f32,
+        weight: DWRITE_FONT_WEIGHT,
+        italic: bool,
+        align: TextAlign,
+        wrap: bool,
+        use_custom_collection: bool,
+    ) -> Result<IDWriteTextFormat> {
         let family_h = HSTRING::from(family);
-        let locale_h = HSTRING::from("zh-CN");
+        let locale_h = HSTRING::from("en-US");
         let style: DWRITE_FONT_STYLE = if italic {
             DWRITE_FONT_STYLE_ITALIC
         } else {
@@ -206,8 +256,8 @@ impl TextEngine {
         layout: &IDWriteTextLayout,
         x: f32,
         y: f32,
-        fg_color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
-        outline_color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+        fg_color: D2D1_COLOR_F,
+        outline_color: D2D1_COLOR_F,
         outline_radius: f32,
         shadow_offset_y: f32,
     ) -> Result<()> {
@@ -225,8 +275,41 @@ impl TextEngine {
         )
     }
 
+    /// Draw a text layout with grayscale AA and `NO_SNAP` enabled for smooth sub-pixel motion
+    /// on moving transparent DirectComposition surfaces (eliminates stair-step shimmer).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_outlined_layout_no_snap(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        layout: &IDWriteTextLayout,
+        x: f32,
+        y: f32,
+        fg_color: D2D1_COLOR_F,
+        outline_color: D2D1_COLOR_F,
+        outline_radius: f32,
+        shadow_offset_y: f32,
+    ) -> Result<()> {
+        let prev_aa = unsafe { ctx.GetTextAntialiasMode() };
+        unsafe { ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
+        let res = self.draw_outlined_layout_inner(
+            ctx,
+            layout,
+            x,
+            y,
+            fg_color,
+            fg_color,
+            0,
+            outline_color,
+            outline_radius,
+            shadow_offset_y,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP,
+        );
+        unsafe { ctx.SetTextAntialiasMode(prev_aa) };
+        res
+    }
+
     /// Same as `draw_outlined_layout`, but applies `prefix_color` strictly to the top foreground
-    /// pass for `[0..prefix_utf16_len)` so the prefix keeps the exact same dark outline & shadow.
+    /// pass for `[0..prefix_utf16_len)` while reusing a single solid color brush via `SetColor`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_outlined_layout_with_prefix_tint(
         &self,
@@ -241,27 +324,59 @@ impl TextEngine {
         outline_radius: f32,
         shadow_offset_y: f32,
     ) -> Result<()> {
-        let fg_brush = solid_brush(ctx, fg_color)?;
+        self.draw_outlined_layout_inner(
+            ctx,
+            layout,
+            x,
+            y,
+            fg_color,
+            prefix_color,
+            prefix_utf16_len,
+            outline_color,
+            outline_radius,
+            shadow_offset_y,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_outlined_layout_inner(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        layout: &IDWriteTextLayout,
+        x: f32,
+        y: f32,
+        fg_color: D2D1_COLOR_F,
+        prefix_color: D2D1_COLOR_F,
+        prefix_utf16_len: u32,
+        outline_color: D2D1_COLOR_F,
+        outline_radius: f32,
+        shadow_offset_y: f32,
+        draw_options: windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS,
+    ) -> Result<()> {
+        let brush = solid_brush(ctx, outline_color)?;
 
         if shadow_offset_y > 0.0 {
             let mut shadow_col = outline_color;
             shadow_col.a *= 0.55;
-            let shadow_brush = solid_brush(ctx, shadow_col)?;
             unsafe {
+                brush.SetColor(&shadow_col);
                 ctx.DrawTextLayout(
                     D2D_POINT_2F {
                         x,
                         y: y + shadow_offset_y,
                     },
                     layout,
-                    &shadow_brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                    &brush,
+                    draw_options,
                 );
             }
         }
 
         if self.outline && outline_radius > 0.0 {
-            let outline_brush = solid_brush(ctx, outline_color)?;
+            unsafe {
+                brush.SetColor(&outline_color);
+            }
             let r = outline_radius;
             let d = r * std::f32::consts::FRAC_1_SQRT_2;
             let offsets = [
@@ -282,19 +397,22 @@ impl TextEngine {
                             y: y + oy,
                         },
                         layout,
-                        &outline_brush,
-                        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                        &brush,
+                        draw_options,
                     );
                 }
             }
         }
 
+        unsafe {
+            brush.SetColor(&fg_color);
+        }
         if prefix_utf16_len > 0 {
             let prefix_brush = solid_brush(ctx, prefix_color)?;
             unsafe {
                 let _ = layout.SetDrawingEffect(
                     &prefix_brush,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_RANGE {
+                    DWRITE_TEXT_RANGE {
                         startPosition: 0,
                         length: prefix_utf16_len,
                     },
@@ -303,12 +421,7 @@ impl TextEngine {
         }
 
         unsafe {
-            ctx.DrawTextLayout(
-                D2D_POINT_2F { x, y },
-                layout,
-                &fg_brush,
-                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-            );
+            ctx.DrawTextLayout(D2D_POINT_2F { x, y }, layout, &brush, draw_options);
         }
         Ok(())
     }
@@ -321,7 +434,7 @@ impl TextEngine {
         text: &str,
         format: &IDWriteTextFormat,
         rect: D2D_RECT_F,
-        color: windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F,
+        color: D2D1_COLOR_F,
     ) -> Result<()> {
         let wide: Vec<u16> = text.encode_utf16().collect();
         let brush = solid_brush(ctx, color)?;
@@ -332,7 +445,7 @@ impl TextEngine {
                 &rect,
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                DWRITE_MEASURING_MODE_NATURAL,
             );
         }
         Ok(())
@@ -355,22 +468,9 @@ impl TextEngine {
     }
 }
 
-/// Returns true if the text contains CJK ideographs.
-pub fn has_cjk(text: &str) -> bool {
-    text.chars().any(|c| {
-        matches!(
-            c as u32,
-            0x3400..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF
-        )
-    })
-}
-
 /// Helper to create the standard dark outline color (`#141418`) in the active HDR/SDR space.
 #[inline]
-pub fn outline_color(
-    display: &DisplayColorInfo,
-    alpha: f32,
-) -> windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+pub fn outline_color(display: &DisplayColorInfo, alpha: f32) -> D2D1_COLOR_F {
     display.hex(0x141418, alpha)
 }
 
@@ -390,7 +490,7 @@ fn pick_installed_font(dwrite: &IDWriteFactory, candidates: &[&str]) -> String {
             }
         }
     }
-    "Microsoft YaHei UI".to_string()
+    "Segoe UI".to_string()
 }
 
 /// Dynamically load a `.ttf`/`.otf` font file into a process-private DirectWrite font collection

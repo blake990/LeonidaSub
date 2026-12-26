@@ -1,14 +1,13 @@
-# GTA VI 1.0.2.1 音频锚点和偏移
+# Audio anchors and offsets for GTA VI 1.0.2.1
 
-[English](m0-offsets.en.md) · 简体中文
 
-M0 是早期探针的代号。本页列出该版本的静态地址、结构偏移和复核方法。查找当前字幕所用的音频编号、播放时钟和日志标记，见[从播放实例到字幕](m0-analysis.md)。
+M0 was the codename for the early probe. This page lists static addresses and structure offsets for this build and explains how to verify them. For details on the audio IDs, playback clocks and log tags used in subtitle matching, see [From audio playback to subtitles](m0-analysis.md).
 
-## 复核游戏文件
+## Checking the game executable
 
-目标文件为 Xbox Series 版 `game_scarlett_master.exe`，PE32+，时间戳 `1794606036`，首选基址 `0x140000000`，映像大小 `0xB06D000`，文件大小 120,181,760 字节。使用游戏文件本身，启动器和兼容层的可执行文件有各自的节表。
+The target is the Xbox Series build of `game_scarlett_master.exe`, a PE32+ executable with timestamp `1794606036`, preferred image base `0x140000000`, image size `0xB06D000` and file size 120,181,760 bytes. Use the game executable itself. The launcher and compatibility layer have separate PE section tables.
 
-在仓库根目录运行 [probe_rvas.py](../scripts/probe_rvas.py)，需要 Python 3 和 Capstone。以下命令中的文件名可换成带引号的完整路径。
+Run [probe_rvas.py](../scripts/probe_rvas.py) from the repository root with Python 3 and Capstone. You can replace the filenames below with full paths in quotes.
 
 ```text
 python scripts/probe_rvas.py --exe game_scarlett_master.exe sections
@@ -18,19 +17,19 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606036.json disasm GET_PLAYER_WANTED_LEVEL --depth 0 --max-insns 12
 ```
 
-`sections`、`search-strings` 和 `verify-all` 只需游戏文件和仓库源码。`list-natives` 和 `disasm` 还会打开 [ViceHook 收录的 NativeDB](https://github.com/0x000NULL/vicehook/blob/496b2150291f2bfaa74271e2d0c8d391a270cc79/data/natives-1794606036.json)。此表有 6,829 条记录，下文摘录其名称、ID、RVA、声明和可信度。原表由 [ScriptHook VI 贡献者](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md)以 CC BY 4.0 发布，详见[上游署名](../NOTICE.md#简体中文)。这些声明中含有推断结果，尤其要留意 `GET_AMBIENT_VOICE_NAME_HASH` 的返回值。
+`sections`, `search-strings` and `verify-all` need only the game executable and the repository source. `list-natives` and `disasm` also open [ViceHook’s copy of the NativeDB](https://github.com/0x000NULL/vicehook/blob/496b2150291f2bfaa74271e2d0c8d391a270cc79/data/natives-1794606036.json). The database contains 6,829 entries. The tables below include selected names, IDs, RVAs, signatures and confidence ratings. The [ScriptHook VI contributors](https://github.com/modpapi/scripthook-vi/blob/505c54aa90cecba32b4bcf3b325e5c89a20ca0d6/nativedb/README.md) released the original database under CC BY 4.0. See [Upstream credits](../NOTICE.md#english). Some signatures are inferred. Pay particular attention to the return value of `GET_AMBIENT_VOICE_NAME_HASH`.
 
-| 检查位置 | 计数的含义 |
+| Check | What the count means |
 | --- | --- |
-| `verify-all` | 22 条运行时特征和 5 条诊断特征各自在预期 RVA 唯一命中，另核对 17 处音频引用。 |
-| 完整启动行 `anchors=25/25` | 从内存映像的 `.text` 解析出 25 个地址。单条特征可以解析多个地址，两条电台特征共用同一个管理器。 |
-| 私有桌面测试 `anchors=12/25` | [smoke_asi.py](../scripts/smoke_asi.py) 构造警频测试需要的 12 个目标。 |
+| `verify-all` | Each of the 22 runtime signatures and 5 diagnostic signatures matches once at its expected RVA. The script also checks 17 audio references. |
+| Full startup log `anchors=25/25` | The plugin resolved 25 addresses from the loaded image’s `.text` section. A signature can yield several addresses, and two radio signatures share the same manager. |
+| Private desktop test `anchors=12/25` | [smoke_asi.py](../scripts/smoke_asi.py) creates the 12 targets needed for the police radio test. |
 
-启动行统计已解析的地址。各频道的字幕是否命中仍要查看播放日志。
+The startup count shows how many addresses the plugin resolved. Check the playback logs for subtitle matches on each channel.
 
-### PE 节表节选
+### Selected PE sections
 
-运行时地址等于加载基址加 RVA。节内偏移 `delta = RVA - VirtualAddress` 只有在 `0 <= delta < RawSize` 时才能换算为文件偏移 `RawOffset + delta`。`.data` 的虚拟范围大于文件内容，部分全局量只在映像中有存储空间。
+A runtime address equals the load base plus the RVA. For the section-relative offset `delta = RVA - VirtualAddress`, the condition `0 <= delta < RawSize` must hold before you can calculate the file offset as `RawOffset + delta`. The `.data` section occupies more space in memory than on disk, so some globals have storage only in the loaded image.
 
 | Section | VirtualAddress | VirtualSize | RawOffset | RawSize | VirtualAddress − RawOffset |
 | --- | --- | --- | --- | --- | --- |
@@ -39,52 +38,52 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 | `.data` | `0x067E2000` | `0x043EC398` | `0x067E0C00` | `0x00622E00` | `0x1400` |
 | `.pdata` | `0x0ABCF000` | `0x0036CBAC` | `0x06E03A00` | `0x0036CC00` | `0x3DCB600` |
 
-## 字节特征与解析结果
+## Byte signatures and resolved addresses
 
-下表省略 [anchors.rs](../crates/leonida-asi/src/anchors.rs) 中常量的 `PAT_` 前缀。特征起点和目标均为 1.0.2.1 的 RVA。日志中的 `_slot` 表示存放指针的位置。警频的 `g_PoliceScanner` 直接指向静态对象。
+The table below omits the `PAT_` prefix used in [anchors.rs](../crates/leonida-asi/src/anchors.rs). Both signature starts and targets are RVAs for 1.0.2.1. In the logs, `_slot` marks the address where a pointer is stored. For police radio, `g_PoliceScanner` points directly to the static object.
 
-| 运行时特征 | 特征起点 | 目标及 RVA |
+| Runtime signature | Start RVA | Targets and RVAs |
 | --- | --- | --- |
-| `IS_RADIO_RETUNING_INNER` | `0x4C064C0` | `g_RadioManager_slot` `0xAB5CDF8`，`GetPlayerRadioEntity` `0x4FD4560` |
-| `GET_PLAYER_RADIO_IDX_INNER` | `0x4C07EA0` | 同一管理器，`GetCurrentRadioStation` `0x127200` |
-| `AUDIO_IS_MUSIC_PLAYING_HASH` | `0x4BF58BE` | 经 `0x4C07780` 取得 `g_InteractiveMusicMgr_slot` `0xAB73228` |
+| `IS_RADIO_RETUNING_INNER` | `0x4C064C0` | `g_RadioManager_slot` `0xAB5CDF8`, `GetPlayerRadioEntity` `0x4FD4560` |
+| `GET_PLAYER_RADIO_IDX_INNER` | `0x4C07EA0` | Same manager, `GetCurrentRadioStation` `0x127200` |
+| `AUDIO_IS_MUSIC_PLAYING_HASH` | `0x4BF58BE` | Via `0x4C07780` → `g_InteractiveMusicMgr_slot` `0xAB73228` |
 | `RESOLVE_PED_HANDLE` | `0x526E340` | `ResolvePedHandle` `0x526E340` |
 | `GET_LAST_PLAYED_SPEECH_INNER` | `0x5E8FF40` | `GetSpeechAudioEntity` `0x5009180` |
-| `CANCEL_ALL_POLICE_REPORTS_HASH` | `0x4BF26EF` | 经 `0x4C0E620` 取得 `g_PoliceScanner` `0xA9F69E0` |
-| `PED_SPATIAL_GRID` | `0x4BEB93B` | `g_PedSpatialGrid_slot` `0xAB72E08`，`FindPedsInSphere` `0x4F8D270` |
-| `WAVE_SLOT_TABLE` | `0x36497E` | `g_WaveSlotTable` `0xAA282E0`，计时表 |
-| `SPEECH_EVENT_QUEUE` | `0x17998DF` | `g_SpeechEventQueue` `0x7BC8E00`，诊断用 |
+| `CANCEL_ALL_POLICE_REPORTS_HASH` | `0x4BF26EF` | Via `0x4C0E620` → `g_PoliceScanner` `0xA9F69E0` |
+| `PED_SPATIAL_GRID` | `0x4BEB93B` | `g_PedSpatialGrid_slot` `0xAB72E08`, `FindPedsInSphere` `0x4F8D270` |
+| `WAVE_SLOT_TABLE` | `0x36497E` | `g_WaveSlotTable` `0xAA282E0`, timing table |
+| `SPEECH_EVENT_QUEUE` | `0x17998DF` | `g_SpeechEventQueue` `0x7BC8E00`, diagnostics only |
 | `GET_BONE_WORLD_POS` | `0x5DAADAE` | `GetBoneWorldPos` `0x4FB4F10` |
 | `GET_PED_WANTED_LEVEL` | `0x53C100` | `GetPedWantedLevel` `0x53C100` |
 | `RADIO_CLOCK_MGR` | `0x4DA4590` | `g_RadioClockMgr_slot` `0xA924088` |
-| `SOUND_POOL_BUCKETS` | `0x4DA31E2` | `g_SoundPoolBuckets_slot` `0xAB73AA0`，`g_SoundSlotStride` `0xAB73A88` |
+| `SOUND_POOL_BUCKETS` | `0x4DA31E2` | `g_SoundPoolBuckets_slot` `0xAB73AA0`, `g_SoundSlotStride` `0xAB73A88` |
 | `SCANNER_SPEECH_PHRASE` | `0x172C20D` | `ScannerSpeechPhrase_vtable` `0x631D310` |
 | `SPEECH_SOUND` | `0x20D7D0D` | `SpeechSound_vtable` `0x65F93A0` |
 | `ACTIVE_SPEECH_POOL` | `0x5213461` | `g_ActiveSpeechPool_slot` `0x7BC85C8` |
-| `SCANNER_SUBMIXES` | `0x5CB29B8` | `g_RadioClockMgr_slot` `0xA924088`，`ScannerFE` `0xAA3692E`，`ScannerPos` `0xAA36930` |
+| `SCANNER_SUBMIXES` | `0x5CB29B8` | `g_RadioClockMgr_slot` `0xA924088`, `ScannerFE` `0xAA3692E`, `ScannerPos` `0xAA36930` |
 | `SUBMIX_REFCOUNT` | `0x13D554` | `g_RadioClockMgr_slot` `0xA924088` |
 | `SCANNER_PED_POOL` | `0x5B9BE24` | `ScannerPedPool` `0x99FB0A0` |
 | `SCANNER_VEHICLE_POOL` | `0x5BA1AF4` | `ScannerVehiclePool` `0x9E2F3F0` |
-| `PED_VEHICLE` | `0x587BFF3` | 经 `0x4DD7540` 取得 `PedComponents` 步长 `0xABBEECC`、索引表指针槽 `0xABBEED8`、组件池指针槽 `0xABBEEE8` |
+| `PED_VEHICLE` | `0x587BFF3` | Via `0x4DD7540` → `PedComponents` stride `0xABBEECC`, index table pointer slot `0xABBEED8`, component pool pointer slot `0xABBEEE8` |
 | `SCANNER_LISTENERS` | `0x4EA6020` | `ScannerListeners` `0xAB73C10` |
 
-完整字节串与相对位移计算见 `ResolvedAnchors::resolve`。脚本从同一个文件读取特征。车辆组件查询有两份相同实现，因此从唯一的调用点追到目标函数，交叉核对三个地址。
+See `ResolvedAnchors::resolve` for the byte patterns and relative displacement calculations. The script reads the same patterns. The vehicle component lookup has two identical implementations, so the probe follows a unique call site and cross-checks the three addresses.
 
-下列 5 个特征只在静态脚本的 `DIAGNOSTIC_AOBS` 中，不计入启动行。插件利用取消报告函数附近的引用定位警频实例，采集字幕时不执行取消操作。
+The next 5 signatures appear only in `DIAGNOSTIC_AOBS` in the static analysis script. They do not count toward the startup total. The plugin uses a reference near the report cancellation function to locate the police scanner instance. It does not cancel reports while collecting subtitles.
 
-| 诊断特征 | RVA | 研究用途 |
+| Diagnostic signature | RVA | What it helps verify |
 | --- | --- | --- |
-| `GET_RADIO_STATION_NAME_inner` | `0x4C07DD0` | 对照管理器和 `GetStationByIndex` |
-| `IsMusicPlaying` | `0x5DBCF0` | 对照交互音乐管理器 |
-| `IsSpeechPlaying` | `0x5009150` | 对照语音实体的 `+0x58` 位图 |
-| `audPoliceScanner::CancelAllReports` | `0x23FC580` | 对照报告数组 |
-| `audPoliceScanner::CancelReportAt` | `0x3658C0` | 对照单条报告下标 |
+| `GET_RADIO_STATION_NAME_inner` | `0x4C07DD0` | Radio manager and `GetStationByIndex` |
+| `IsMusicPlaying` | `0x5DBCF0` | Interactive music manager |
+| `IsSpeechPlaying` | `0x5009150` | Speech entity bitfield at `+0x58` |
+| `audPoliceScanner::CancelAllReports` | `0x23FC580` | Report array |
+| `audPoliceScanner::CancelReportAt` | `0x3658C0` | Index of an individual report |
 
-## M1 电台与音乐
+## M1 Radio and music
 
-### NativeDB 中的 12 条电台与音乐记录
+### The 12 radio and music entries in the NativeDB
 
-| Native 名称 | 64 位 Hash | RVA | NativeDB 声明 | 可信度 |
+| Native name | 64-bit hash | RVA | NativeDB signature | Confidence |
 | --- | --- | --- | --- | --- |
 | `GET_PLAYER_RADIO_STATION_INDEX` | `0x3F95236C1750883B` | `0x4BF4920` | `() -> int` | corroborated |
 | `GET_RADIO_STATION_NAME` | `0xFB9357464D7135EA` | `0x4BF4A40` | `(int) -> int` | corroborated |
@@ -99,39 +98,39 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 | `RELEASE_SCRIPT_AUDIO_BANK` | `0x1AED1E50F066E3A8` | `0x4BF8310` | `() -> void` | inferred-medium |
 | `SET_VEH_HAS_NORMAL_RADIO` | `0xF407B85AD006F6F0` | `0x4A93660` | `(entity) -> void` | inferred-medium |
 
-### 管理器和函数
+### Managers and functions
 
-| 符号 | RVA | 说明 |
+| Symbol | RVA | Description |
 | --- | --- | --- |
-| `g_RadioManager` | `0xAB5CDF8` (`.data`) | 指针 `audRadioManager*` |
-| `g_InteractiveMusicManager` | `0xAB73228` (`.data`) | 指针 `audInteractiveMusicManager*` |
+| `g_RadioManager` | `0xAB5CDF8` (`.data`) | Holds an `audRadioManager*` |
+| `g_InteractiveMusicManager` | `0xAB73228` (`.data`) | Holds an `audInteractiveMusicManager*` |
 | `GetPlayerRadioEntity` | `0x4FD4560` | `(g_RadioManager) -> audRadioAudioEntity*` |
 | `GetCurrentRadioStation` | `0x127200` | `(g_RadioManager) -> audRadioStation*` |
-| `GetStationIndex` | `0x17F1FF0` | `(g_RadioManager, audRadioStation*) -> int`（未命中返回 `0xFF`） |
+| `GetStationIndex` | `0x17F1FF0` | `(g_RadioManager, audRadioStation*) -> int` (returns `0xFF` if no station matches) |
 | `GetStationByIndex` | `0x5335960` | `(g_RadioManager, uint32_t idx) -> audRadioStation*` |
 | `IsMusicPlaying` | `0x5DBCF0` | `(g_InteractiveMusicManager) -> bool` |
-| `GetMusicPlaytime` | `0x4531960` | `(g_InteractiveMusicManager) -> int32_t`（ms，调用 `0x451E470` 返回秒后乘常量） |
+| `GetMusicPlaytime` | `0x4531960` | `(g_InteractiveMusicManager) -> int32_t` (ms, calculated by multiplying the seconds returned by `0x451E470` by a constant) |
 
-早期分析在部分 `AUDIO` 处理函数中观察到对 `g_AudioScriptLock`（`0xAAD44E0`）的加锁与解锁调用（`0x4B40`、`0x4D9DAB0`）。当前 [poll_radio](../crates/leonida-asi/src/probe.rs) 从电台实体和播放槽读取进度。
+Early analysis showed that some `AUDIO` handlers acquired and released `g_AudioScriptLock` (`0xAAD44E0`) by calling `0x4B40` and `0x4D9DAB0`, respectively. The [poll_radio](../crates/leonida-asi/src/probe.rs) function now reads playback progress from the radio entity and playback slots.
 
-| 对象 | 偏移 | 字段与用途 |
+| Object | Offsets | Fields and use |
 | --- | --- | --- |
-| `audRadioManager` | `+0x40`，`+0x840` | 电台指针数组和 `u32` 数量。插件最多比较 256 项以还原索引。 |
-| 同上 | `+0xF90`，`+0xFA0/+0xFA8` | 第一项在缺少 `GetPlayerRadioEntity` 时用作实体指针。后两项曾见于 `0x4FD45B0` 的输入。 |
-| `audRadioAudioEntity` | `+0x1C0`，`+0x38C`，`+0x3D7` | 当前电台、调台状态和供电标记。状态为 0 或 3，或供电标记为 0 时跳过。 |
-| `audRadioStation` | `+0x20/+0x28/+0x30/+0x38` | 四个轮转播放槽的指针。 |
-| 同上 | `+0x360`，`+0x370` | 前者指向电台元数据，解引用后 `+0x08` 为电台名哈希。后者用于检测换曲和辅助识别电台。 |
-| 同上 | `+0x390/+0x398` | 两个 `f64` 时钟字段。后者参与选择活动槽。 |
-| 同上 | `+0x3A8`，`+0x650` | 早期观察到 `SkipForward`（`0x243D270` → `0x243D2D0`）在标记为零时累加时间偏移。 |
-| `audInteractiveMusicManager` | `+0x2BC4 + slot × 0x470`，`+0x30D8` | 早期 `GetMusicPlaytime` 路径的时长字段和锁。槽选择见 `0x5B551D0`，时间换算见 `0x451E470` 和 `0x4531960`，相应常量位于 `0x615BCC0` 和 `0x5FC6ED0`。 |
+| `audRadioManager` | `+0x40`, `+0x840` | Array of station pointers and a `u32` count. The plugin compares up to 256 entries to recover the station index. |
+| Same as above | `+0xF90`, `+0xFA0/+0xFA8` | The first field supplies the entity pointer when `GetPlayerRadioEntity` is unavailable. Earlier observations identified the other two fields as inputs to `0x4FD45B0`. |
+| `audRadioAudioEntity` | `+0x1C0`, `+0x38C`, `+0x3D7` | Current station, tuning state and power flag. The plugin skips the station if the state is 0 or 3, or if the power flag is 0. |
+| `audRadioStation` | `+0x20/+0x28/+0x30/+0x38` | Pointers to four playback slots used in rotation. |
+| Same as above | `+0x360`, `+0x370` | The first pointer leads to station metadata, with the station name hash at `+0x08`. The second helps detect track changes and identify the station. |
+| Same as above | `+0x390/+0x398` | Two `f64` clock fields. The second helps select the active slot. |
+| Same as above | `+0x3A8`, `+0x650` | Early observations showed `SkipForward` (`0x243D270` → `0x243D2D0`) incrementing the time offset when the flag was zero. |
+| `audInteractiveMusicManager` | `+0x2BC4 + slot × 0x470`, `+0x30D8` | Duration field and lock observed in the original `GetMusicPlaytime` path. Slot selection occurs at `0x5B551D0`. Time conversion involves `0x451E470` and `0x4531960`. The corresponding constants are at `0x615BCC0` and `0x5FC6ED0`. |
 
-## M2 路人语音和空间查询
+## M2 NPC speech and spatial queries
 
-### 语音相关 NativeDB 摘录
+### Selected NativeDB entries for speech
 
-`list-natives` 在语音关键字分组中列出 34 条记录。下表的 `uint` 是数据库对 `GET_AMBIENT_VOICE_NAME_HASH` 的推断。运行时从播放器读取语音标识，见[路人语音匹配与投影](m0-analysis.md#m2-路人语音与头顶字幕)。
+`list-natives` returns 34 entries in the speech keyword group. The NativeDB gives `uint` as the inferred return type of `GET_AMBIENT_VOICE_NAME_HASH`. At runtime the plugin reads speech identifiers from the audio player. See [NPC speech matching and projection](m0-analysis.md#m2-npc-speech-and-overhead-captions).
 
-| Native 名称 | 64 位 Hash | RVA | NativeDB 声明 | 可信度 |
+| Native name | 64-bit hash | RVA | NativeDB signature | Confidence |
 | --- | --- | --- | --- | --- |
 | `_GET_LAST_PLAYED_SPEECH_FOR_PED` | `0x897996699400483D` | `0x4BF44A0` | `(entity) -> uint` | guide |
 | `IS_AMBIENT_SPEECH_PLAYING` | `0x66F840526F8D374B` | `0x4BF5270` | `(entity) -> bool` | corroborated |
@@ -141,27 +140,27 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 | `PLAY_PED_AMBIENT_SPEECH_NATIVE` | `0xD72BDB9D71FB0122` | `0x4BF3050` | `(entity, any) -> bool` | guide-order-conflict |
 | `STOP_CURRENT_PLAYING_SPEECH` | `0x907E26F2862D0F19` | `0x4BF9AF0` | `(entity, int) -> void` | corroborated |
 
-### 句柄与语音对象
+### Handles and speech objects
 
-| 符号 | RVA | 说明 |
+| Symbol | RVA | Description |
 | --- | --- | --- |
-| `ResolveEntityHandle` | `0x4372D0` | 通用实体句柄 → `CEntity*` |
-| `ResolvePedHandle` | `0x526E340` | 调用 `0x4372D0` 后校验 `vtable+0x08(0x94821659)` 确认 `CPed*` |
-| `GetSpeechAudioEntity` | `0x5009180` | `(uint32_t pedAudioId) -> audSpeechAudioEntity*`（经 `0x4DD30B0` + `0x50091B0` 组件表解析） |
+| `ResolveEntityHandle` | `0x4372D0` | Generic entity handle → `CEntity*` |
+| `ResolvePedHandle` | `0x526E340` | Calls `0x4372D0`, then checks `vtable+0x08(0x94821659)` to confirm a `CPed*` |
+| `GetSpeechAudioEntity` | `0x5009180` | `(uint32_t pedAudioId) -> audSpeechAudioEntity*` (resolved through component table lookups at `0x4DD30B0` and `0x50091B0`) |
 | `GetLastPlayedSpeech_inner` | `0x5E8FF40` | `(CPed*) -> uint32_t` |
 | `IsSpeechPlaying` | `0x5009150` | `(audSpeechAudioEntity*, int typeBit, bool checkFlag) -> bool` |
 
-`CPed + 0x9C` 的 `u32 audioId` 传给 `GetSpeechAudioEntity`。返回对象的 `+0x10` 指向活动语音数组，`+0x18` 是 `u16` 数量。当前实现要求 `+0x58` 的位图满足 `(flags & 0x6) == 0x2`，即环境语音开启且脚本语音关闭。`+0x94` 的值经过 `0x5E8FF40` 的 JOAAT 终结步骤后供脚本查询，插件仅用于诊断。
+The plugin reads the field at `CPed + 0x9C` as `u32 audioId` and passes it to `GetSpeechAudioEntity`. In the returned object, `+0x10` points to the array of active speech instances and `+0x18` holds the `u16` count. The bitfield at `+0x58` must satisfy `(flags & 0x6) == 0x2`, which means ambient speech is active and scripted speech is inactive. Scripts can query the value at `+0x94` after `0x5E8FF40` applies the JOAAT finalization step. The plugin uses this value only for diagnostics.
 
-`GET_PED_NEARBY_PEDS`（处理函数 `0x4BCB640` → 内层函数 `0x4BEAD50`）使用托管脚本数组。Native 会把数组对象指针写入第一个输出单元，数组对象的 qword 2 是数量，qword 5 起是 16 字节实体引用。当前实现先验证这些地址范围，再读取每个候选，不再回退到不稳定的 `GET_CLOSEST_PED` 或 `FindPedsInSphere` 路径。
+`GET_PED_NEARBY_PEDS` (handler `0x4BCB640` → inner function `0x4BEAD50`) uses a managed script array. The native writes the array object pointer into the first output cell. The count is at qword 2. Inline references start at qword 5 and occupy 16 bytes each. The released implementation validates those ranges before reading each candidate. It does not fall back to the unstable `GET_CLOSEST_PED` or `FindPedsInSphere` path.
 
-## M3 警频与通缉调度
+## M3 Police radio and wanted levels
 
-### 警频相关 NativeDB 摘录
+### Selected NativeDB entries for police dispatch
 
-`list-natives` 的警频关键字分组共 26 条。表内同时列出静态分析的定位依据和通缉等级查询。
+`list-natives` returns 26 entries in the police radio keyword group. The table includes functions used to locate the scanner during static analysis and the function that queries the wanted level.
 
-| Native 名称 | 64 位 Hash | RVA | NativeDB 声明 | 可信度 |
+| Native name | 64-bit hash | RVA | NativeDB signature | Confidence |
 | --- | --- | --- | --- | --- |
 | `CANCEL_ALL_POLICE_REPORTS` | `0x898F4E904B06F050` | `0x4BF26C0` | `() -> void` | corroborated |
 | `_GET_CRIME_DISPATCH_TYPE_FOR_PLAYER` | `0xEBE3619BEB718537` | `0x3E84FA0` | `(entity, int, bool) -> uint` | guide |
@@ -169,78 +168,78 @@ python scripts/probe_rvas.py --exe game_scarlett_master.exe --db natives-1794606
 | `GET_PLAYER_WANTED_LEVEL` | `0xF6740262543ACD06` | `0x3E885A0` | `(entity) -> int` | verified-medium |
 | `REPORT_CRIME` | `0xF787567009FC7988` | `0x3E8F370` | `(int) -> void` | corroborated |
 
-### 警频对象
+### Police scanner object
 
-| 符号 | RVA | 说明 |
+| Symbol | RVA | Description |
 | --- | --- | --- |
-| `g_PoliceScanner` | `0xA9F69E0` (`.data`) | `audPoliceScanner` 静态实例，地址由 `lea rcx, [rip+...]` 给出 |
-| `audPoliceScanner::CancelAllReports` | `0x23FC580` | 清空全部待播警用报告 |
-| `audPoliceScanner::CancelReportAt` | `0x3658C0` | 按索引取消单条报告 |
+| `g_PoliceScanner` | `0xA9F69E0` (`.data`) | Static `audPoliceScanner` instance. The instruction `lea rcx, [rip+...]` gives its address. |
+| `audPoliceScanner::CancelAllReports` | `0x23FC580` | Clears all queued police reports |
+| `audPoliceScanner::CancelReportAt` | `0x3658C0` | Cancels one report by index |
 
-删除析构器在 `0x23FC484` 给出的对象大小为 `0x5428`。Scanner 的专用语音实体在 `+0x160 + 0xE8 = +0x248`，活动语音表在实体的 `+0x10`。相邻全局对象从 `0xA9FBE08` 开始，在 `+0xB0 + 0xE8` 内嵌共享实体 `0xA9FBFA0`。虽然它与 Scanner 相距 `0x55C0`，普通脚本也能向它送入语音。
+At `0x23FC484`, the deleting destructor supplies an object size of `0x5428`. The scanner owns a speech entity at `+0x160 + 0xE8 = +0x248`. Its active speech list is at entity offset `+0x10`. The next global object starts at `0xA9FBE08` and embeds a shared entity at `+0xB0 + 0xE8`, RVA `0xA9FBFA0`. Its distance from the scanner is `0x55C0`. Ordinary scripts can also send speech to this entity.
 
-| Scanner 偏移 | 内容 |
+| Scanner offset | Contents |
 | --- | --- |
-| `+0x5390` | 报告指针数组，`+0x5398/+0x539A` 分别为 `u16` 数量和容量。 |
-| `+0x53A0/+0x53A4/+0x53A8` | 独立语音表的 `u32` 容量、`u32` 数量和条目指针。步长 `0x18`，条目 `+0` 直接存放活动语音指针，`+0x10` 为调用参数 `r9d`，`+0x14` 为 `r9d == 1`。 |
-| `+0x5408` | 游戏登记与清理时使用的锁。插件不取锁。 |
+| `+0x5390` | Report pointer array, with count and capacity at `+0x5398/+0x539A`, both `u16`. |
+| `+0x53A0/+0x53A4/+0x53A8` | Standalone speech list with `u32` capacity, `u32` count and a pointer to entries of size `0x18`. Each entry stores an active speech pointer directly at `+0`, the argument at `+0x10` (`r9d`) and a flag at `+0x14` (`r9d == 1`). |
+| `+0x5408` | Lock used by the game during registration and cleanup. The plugin leaves it alone. |
 
-`0x2437EC0` 根据传入实体和检查结果选用 `+0x248` 或沿用原实体。下列 8 个位置直接调用它，登记归属本身无法说明玩家能否听到声音。
+`0x2437EC0` checks the supplied entity and either switches to `+0x248` or keeps the original entity. The following 8 sites call it directly. Registration alone does not establish audibility.
 
-| 直接调用点 | 实体和分支 |
+| Direct call sites | Entity and branch |
 | --- | --- |
-| `0x35E635`、`0x2D5C7FC` | 传入共享实体，分别用 `r9d=1` 和 `0`。 |
-| `0x2F54C44`、`0x2F55001` | 使用动态查询的实体，普通语音分支直接调用 `0x3DA4B0`。 |
-| `0x4C0D844`、`0x4C0DF33` | 脚本入口先检查参数。前者可接收动态实体或共享实体，后者直接传入 `+0x248`。 |
-| `0x59196E6`、`0x5919C5C` | 动态查询实体，标志低两位为 `01` 时登记，其他分支直接播放。 |
+| `0x35E635`, `0x2D5C7FC` | Pass the shared entity with `r9d=1` and `0`, respectively. |
+| `0x2F54C44`, `0x2F55001` | Look up the entity dynamically. Ordinary speech branches call `0x3DA4B0` directly. |
+| `0x4C0D844`, `0x4C0DF33` | Script entry points check the parameters first. The former accepts a dynamic or shared entity, the latter passes `+0x248` directly. |
+| `0x59196E6`, `0x5919C5C` | Look up the entity dynamically. The low two flag bits must equal `01` for registration. Other branches play directly. |
 
-`0x51DC190` 检查指针非空且 `+0x214 != 6`，通过后由 `0x5BF43A0` 持锁登记。写入先增加数量，移除可能用末项覆盖原槽。插件按容量、声音池可寻址槽总数和可读字节数检查数量，采样前后复核表头和条目。字幕还要求活动语音状态为 `5`。表头或内容变化时放弃该次登记表采样。
+`0x51DC190` checks for a non-null pointer and `+0x214 != 6` before `0x5BF43A0` registers the instance under the lock. The writer increments the count before filling a slot. Removal can move the last entry into a vacated slot. The probe bounds the count by capacity, addressable sound slots and readable bytes. It compares the header and entries before and after sampling, discarding the list sample if either changes. Captions additionally require active speech state `5`.
 
-短语工厂 `0x1A20750` 有语音（虚表 `0x631D310`）和任务（`0x631D3B0`）两条构造路径。语音短语在 `0x127E34` 可绕过登记表直接播放。仅对语音类型读取 `+0x260`。声音请求与字幕查找见[警频采集和验证](police.md)。
+The phrase factory at `0x1A20750` constructs speech (vtable `0x631D310`) or task (`0x631D3B0`) phrases. At `0x127E34` a speech phrase can start playback without registration. Only the speech type exposes an active speech pointer at `+0x260`. For sound requests and subtitle lookup, see [Capturing and verifying police dispatch](police.md).
 
-### 警频接收器与混音
+### Scanner receivers and mixing
 
-`audPoliceScanner::Update`（`0x35B910`）维护报告和语音进度。录音在没有接收器时也能推进。`0x5CB2CE0` 创建 `SpchDsp_0` 至 `SpchDsp_7`，`0x5CB2830` 创建 `ScannerPos` 和 `ScannerFE`。`verify-all` 扫描 `.text` 中指向两个索引的直接 RIP 相对引用。
+`audPoliceScanner::Update` (`0x35B910`) tracks reports and speech progress. Playback can advance without a receiver. `0x5CB2CE0` creates `SpchDsp_0` through `SpchDsp_7`. `0x5CB2830` creates `ScannerPos` and `ScannerFE`. `verify-all` scans `.text` for direct RIP-relative references to both indices.
 
-| 全局索引 | 初始化写入 | 路由读取 | 接收器读取 |
+| Global index | Initialization write | Routing read | Receiver read |
 | --- | --- | --- | --- |
-| `ScannerFE` `0xAA3692E` | `0x5CB29CB` | `0x5CB2D86`，语音到前台 | `0xB9A3B6` |
-| `ScannerPos` `0xAA36930` | `0x5CB288F` | `0x5CB29E7`，前台到空间 | `0xB9A28C` |
+| `ScannerFE` `0xAA3692E` | `0x5CB29CB` | `0x5CB2D86`, speech to foreground | `0xB9A3B6` |
+| `ScannerPos` `0xAA36930` | `0x5CB288F` | `0x5CB29E7`, foreground to spatial | `0xB9A28C` |
 
-行人池和车辆池分别由 `0x5486F90`、`0xC03390` 枚举。每项 `0xA8` 字节，存活条件为 `(flags[i] & mask) == mask`，标志表指针在 `+0x28`，掩码在 `+0x30`。行人和车辆虚表 `0x65AA3D0`、`0x662DC70` 的 `+0x10` 分别指向 `0xB99F40`、`0xC034E0`。两路都将音频实体 `+0x68` 的接收器传给 `0xB99F80`。
+The game iterates the pedestrian and vehicle pools at `0x5486F90` and `0xC03390`. Entries span `0xA8` bytes. A slot is live when `(flags[i] & mask) == mask`, with the flags pointer at `+0x28` and mask at `+0x30`. Pedestrian and vehicle vtables `0x65AA3D0` and `0x662DC70` point from `+0x10` to `0xB99F40` and `0xC034E0`, respectively. Both pass the receiver at audio entity offset `+0x68` to `0xB99F80`.
 
-| 音频实体偏移 | 含义 |
+| Audio entity offset | Meaning |
 | --- | --- |
-| `+0x70` | 所属对象指针。对象位置在对象 `+0x70`，`0x4DC3790` 将末尾两个有符号网格坐标乘以 `0x6159C90` 处的向量 `(32, 32, 0, 0)`，再加局部坐标。 |
-| `+0x78`、`+0x80` | 空间和前台声音句柄。超距时 `0xB9A25C` 请求停止空间声音，退出前台时 `0xB9A155` 请求停止前台声音。 |
-| `+0x88` | 设置指针。设置 `+0x04` 为电平，`0x4E63040` 接受 −300 至 24 dB。插件排除下限值。设置 `+0x14` 为最大距离，游戏在 `0xB99FDE` 至 `0xB99FEB` 比较距离平方。 |
+| `+0x70` | Owner pointer. The owner’s position is at its own `+0x70`. The decoder at `0x4DC3790` multiplies the trailing signed grid coordinates by the vector at `0x6159C90`, `(32, 32, 0, 0)`, then adds the local coordinates. |
+| `+0x78`, `+0x80` | Spatial and foreground sound handles. Moving out of range requests a spatial stop at `0xB9A25C`. Leaving the foreground requests a foreground stop at `0xB9A155`. |
+| `+0x88` | Settings pointer. The level at settings offset `+0x04` passes through `0x4E63040`, which accepts −300 to 24 dB. The plugin excludes the lower endpoint. Offset `+0x14` holds the maximum distance. The game compares squared distances at `0xB99FDE` through `0xB99FEB`. |
 
-`0x4DA31B0` 按代际表 `+0x6208` 或 `+0x7608` 解析句柄。声音 `+0x7E` 选择步长为 `0x8AD0` 的桶，`+0xD4` 索引桶 `+0x8AC0` 的请求表。请求 `+0x63A` 在 `0x4A79AC` 置启动位 `0x01`，在 `0x951A2F` 置停止位 `0x04`，另一停止路径还在 `0x951A92` 置 `0x20`。插件要求 `(flags & 0x25) == 1`，并在读取前后复核代际。
+`0x4DA31B0` resolves handles against generation table `+0x6208` or `+0x7608`. Sound offset `+0x7E` selects a bucket with stride `0x8AD0`. Offset `+0xD4` indexes the request table at bucket offset `+0x8AC0`. At request offset `+0x63A`, `0x4A79AC` sets the start bit `0x01`, `0x951A2F` sets the stop bit `0x04`, and another stop path at `0x951A92` also sets `0x20`. The plugin requires `(flags & 0x25) == 1` and checks the generation before and after reading.
 
-玩家对象 `+0x9C` 的标识用于查询车辆组件。组件 `+0x10` 的 `0x20` 位有效时，`+0x898` 指向所乘车辆。无星时，自动模式按下列顺序选取符合条件的接收器。
+The ID at player offset `+0x9C` selects the vehicle component. When component offset `+0x10` has bit `0x20` set, `+0x898` points to the occupied vehicle. At zero stars, Auto selects a qualifying receiver in this order.
 
-| 日志原因 | 归属 |
+| Log reason | Owner |
 | --- | --- |
-| `vehicle_fe` | 前台声音所属车辆的指针必须与玩家 `CPed` 查到的所乘车辆指针相同。 |
-| `vehicle_pos` | 车辆的空间声音。 |
-| `ped_pos` | 玩家以外行人的空间声音。 |
+| `vehicle_fe` | The foreground sound owner must match the vehicle pointer obtained from the player’s `CPed`. |
+| `vehicle_pos` | Spatial sound on a vehicle. |
+| `ped_pos` | Spatial sound on a pedestrian other than the player. |
 
-无法读取玩家或所乘车辆时，仍检查空间接收器。单凭乘车状态、行人前台声音或子混音计数都无法确认前台接收。
+Spatial receivers remain eligible if the player or vehicle pointer is unavailable. Occupancy alone, a pedestrian foreground sound or a submix count cannot establish foreground reception.
 
-空间声音由 `0x4EA5F40` 检查两组监听器，地址为 `0xAB73C10 + 0x30 + i × 0x10B0`。权重 `+0x1080` 必须大于 `0x5FC6F14` 处的常量 `1e-5`。`0x4DAF1A0` 读取 `+0x280` 的位置数量和 `+0x1A0 + j × 0x90` 的世界坐标。声源到各监听点的最小距离平方不能超过范围平方。没有有效监听点时不放行空间声音。日志中的 `listener_m` 取整到米。
+For spatial sounds, `0x4EA5F40` checks both listeners at `0xAB73C10 + 0x30 + i × 0x10B0`. The weight at `+0x1080` must exceed the constant at `0x5FC6F14` (`1e-5`). The routine at `0x4DAF1A0` reads the point count at `+0x280` and world positions at `+0x1A0 + j × 0x90`. The minimum squared distance from the sound owner must be within the squared range. Without a valid listener, spatial sounds do not qualify. The log rounds `listener_m` to metres.
 
-| 混音器字段 | 读取依据 |
+| Mixer field | Interpretation |
 | --- | --- |
-| `[0xA924088]` | 电台时钟、子混音初始化、计数写入必须解析到同一指针槽。 |
-| `+0x14`、`+0x18` | 子混音数量和数组指针。每项 `0x820` 字节，`+0x7D4` 的索引须与目标一致。 |
-| `+0x7E0` | 声音绑定计数。`0x180E746` 初始化为零，`0x13D566` 绑定时递增，`0x4DE2D31` 析构时递减。`0x180E2B0` 提交路由命令，不增加绑定计数。 |
+| `[0xA924088]` | The radio clock, submix setup and counter increment must resolve to the same pointer slot. |
+| `+0x14`, `+0x18` | Submix count and array pointer. Each record spans `0x820` bytes. Its index at `+0x7D4` must match the requested index. |
+| `+0x7E0` | Sound binding count. `0x180E746` initializes it to zero, `0x13D566` increments it on binding and `0x4DE2D31` decrements it on destruction. `0x180E2B0` queues routing commands without increasing this count. |
 
-接收器将参数 `+0x382` 的低字节经 `0x467655` 传入。`0x203582` 可按声音定义中的哈希匹配子混音 `+0x810`，`0x2035D4` 覆盖参数 `+0x85`。绑定计数在 `0x13D586` 申请资源和 `0x13D5D6` 提交播放命令之前已增加。接收器句柄还可能指向父声音，`+0x234` 的子混音索引仅适用于虚表为 `0x65F7E20` 的声音子类。
+The receiver passes the low byte of parameter `+0x382` through `0x467655`. At `0x203582`, the sound definition can match a hash at submix offset `+0x810`. The instruction at `0x2035D4` overrides parameter `+0x85`. The binding count rises before resource allocation at `0x13D586` and the playback command at `0x13D5D6`. The receiver handle may refer to a parent sound. The submix index at `+0x234` applies only to the sound subclass with vtable `0x65F7E20`.
 
-计数只能筛选候选。即使前台计数持续非零，也不能据此推断玩家听到了警频。静态检查确认字段与调用路径，最终音量还取决于混音与输出设备。`W>0` 时，新通报和战术情报不受接收器限制。
+Counts only narrow the search. A persistent foreground count cannot establish that the player heard dispatch. Static checks confirm fields and call paths. Final volume also depends on mixing and the output device. At `W>0`, new calls and tactical updates qualify regardless of receiver state.
 
-## 字幕大小与字体线索
+## Subtitle size and font references
 
-该版 NativeDB 中名称含 `SUBTITLE` 的条目只有 `GRAPHICS::ENABLE_MOVIE_SUBTITLES(bool)`（RVA `0x3C07EF0`）。表中没有 `GET_PROFILE_SETTING`。`.rdata` 中的 `font_lib_efigs.swf`（`0x678145C`）和 `Applying FontMap: "`（`0x678A175`）只能说明存在字体资源和映射逻辑。
+In this build of the NativeDB, the only entry whose name contains `SUBTITLE` is `GRAPHICS::ENABLE_MOVIE_SUBTITLES(bool)` (RVA `0x3C07EF0`). The database has no entry for `GET_PROFILE_SETTING`. The strings in `.rdata`, `font_lib_efigs.swf` (`0x678145C`) and `Applying FontMap: "` (`0x678A175`), establish only that font resources and mapping logic exist.
 
-插件用 `LeonidaSub.toml` 的 `npc.native_subtitle_size` 选择预设，具体作用见[字号配置](m0-analysis.md#字号配置)。
+In `LeonidaSub.toml`, `npc.native_subtitle_size` selects the preset. See [Subtitle size settings](m0-analysis.md#subtitle-size-settings) for how the plugin applies it.

@@ -5,7 +5,7 @@
 //! ease-out scrolling is driven by `DCompRenderer`'s independent lyrics visual subtree.
 
 use crate::hdr::DisplayColorInfo;
-use crate::text::{has_cjk, outline_color, solid_brush, TextAlign, TextEngine};
+use crate::text::{outline_color, solid_brush, TextAlign, TextEngine};
 use anyhow::Result;
 use leonida_core::config::{ChannelDisplayMode, MusicLyricsConfig};
 use leonida_core::snapshot::{LyricsLine, LyricsPanelState};
@@ -28,7 +28,7 @@ pub const LYRICS_FAST_SCROLL_DURATION_SEC: f64 = 0.26;
 pub const LYRICS_OPACITY_DURATION_SEC: f64 = 0.28;
 
 fn has_text(line: &LyricsLine) -> bool {
-    !line.source.trim().is_empty() || !line.translated.trim().is_empty()
+    !line.source.trim().is_empty()
 }
 
 pub(crate) fn header_visible(panel: &LyricsPanelState, cfg: &MusicLyricsConfig) -> bool {
@@ -232,28 +232,11 @@ fn place_lines(
         .collect()
 }
 
-/// Select primary and optional secondary lyric text according to `ChannelDisplayMode`.
-pub fn select_lyric_lines<'a>(
-    source: &'a str,
-    translated: &'a str,
-    mode: ChannelDisplayMode,
-    allow_secondary: bool,
-) -> (&'a str, Option<&'a str>) {
-    let src = source.trim();
-    let tr = translated.trim();
+/// Select primary lyric text according to `ChannelDisplayMode` (English-only).
+pub fn select_lyric_lines(source: &str, mode: ChannelDisplayMode) -> (&str, Option<&str>) {
     match mode {
         ChannelDisplayMode::Off => ("", None),
-        ChannelDisplayMode::SourceOnly => (if !src.is_empty() { src } else { tr }, None),
-        ChannelDisplayMode::TargetOnly => (if !tr.is_empty() { tr } else { src }, None),
-        ChannelDisplayMode::Bilingual => {
-            if !tr.is_empty() && !src.is_empty() && tr != src {
-                (tr, if allow_secondary { Some(src) } else { None })
-            } else if !tr.is_empty() {
-                (tr, None)
-            } else {
-                (src, None)
-            }
-        }
+        ChannelDisplayMode::On => (source.trim(), None),
     }
 }
 
@@ -327,12 +310,15 @@ fn header_line(
     width: f32,
     weight: DWRITE_FONT_WEIGHT,
 ) -> Result<IDWriteTextLayout> {
-    let family = if has_cjk(value) {
-        text.ui_family()
-    } else {
-        text.english_family()
-    };
-    let fmt = text.create_format(family, size, weight, false, TextAlign::Right, false, false)?;
+    let fmt = text.create_format_uncached(
+        text.english_family(),
+        size,
+        weight,
+        false,
+        TextAlign::Right,
+        false,
+        false,
+    )?;
     let trimming = DWRITE_TRIMMING {
         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
         ..Default::default()
@@ -478,7 +464,6 @@ mod tests {
                     start_sec: index as f32 * 4.0 + 1.0,
                     end_sec: index as f32 * 4.0 + 3.0,
                     source: format!("Line {index}"),
-                    translated: String::new(),
                     is_active: false,
                     progress: 0.0,
                 })
@@ -571,7 +556,7 @@ mod tests {
         for size in [5.0, 22.5, 45.0] {
             let layout = header_line(
                 &text,
-                &"海岸\nMidnight ".repeat(50),
+                &"Coast Midnight ".repeat(50),
                 size,
                 160.0,
                 TextEngine::weight_medium(),

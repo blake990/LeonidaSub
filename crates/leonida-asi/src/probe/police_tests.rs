@@ -32,10 +32,9 @@ fn database() -> SubtitleDatabase {
             start_sec: 0.0,
             end_sec: 2.94,
             source: "Dispatch".into(),
-            translated: "调度".into(),
             speaker: None,
         }],
-        ui_annotation: Some(r#"{"location":"港口"}"#.into()),
+        ui_annotation: Some(r#"{"location":"Harbor"}"#.into()),
     });
     db
 }
@@ -106,8 +105,8 @@ fn playing_dispatch_survives_late_database_and_masks_the_stream_id() {
     assert!(!waiting.visible && waiting.card_alpha == 0.0 && !waiting.caption_visible);
     let live = s.tick(2, Some(&db), 0.08);
     assert!(live.caption_visible);
-    assert_eq!(live.caption_translated, "调度");
-    assert_eq!(live.location_text.as_deref(), Some("港口"));
+    assert_eq!(live.caption_source, "Dispatch");
+    assert_eq!(live.location_text.as_deref(), Some("Harbor"));
     assert!(!s.tick(3, Some(&db), 3.1).caption_visible);
     put(&mut s.player, 0x1c8, 2_169_256u32.to_le_bytes());
     assert!(s.tick(3, Some(&db), 0.08).caption_visible);
@@ -125,16 +124,16 @@ fn dispatch_cues_follow_their_own_timestamps_without_refreshing_tactics() {
     cues.push(SubtitleCue {
         start_sec: 1.35,
         end_sec: 1.9,
-        translated: "第二句".into(),
+        source: "Second line".into(),
         ..cues[0].clone()
     });
     let live = s.tick(2, Some(&db), 0.08);
     assert!(!live.caption_visible);
-    assert_eq!(live.location_text.as_deref(), Some("港口"));
-    assert_eq!(s.tick(2, None, 0.42).caption_translated, "调度");
+    assert_eq!(live.location_text.as_deref(), Some("Harbor"));
+    assert_eq!(s.tick(2, None, 0.42).caption_source, "Dispatch");
     assert!(!s.tick(2, None, 0.48).caption_visible);
     let live = s.tick(2, None, 0.50);
-    assert_eq!(live.caption_translated, "第二句");
+    assert_eq!(live.caption_source, "Second line");
     assert!(live.location_text.is_none());
     assert!(!s.tick(2, None, 0.7).caption_visible);
 }
@@ -142,13 +141,14 @@ fn dispatch_cues_follow_their_own_timestamps_without_refreshing_tactics() {
 #[test]
 fn the_last_report_survives_radio_silence_only_during_its_own_pursuit() {
     let mut s = Scanner::new();
+    s.cfg.police.show_status_card = true;
     let db = database();
     assert!(s.tick(2, Some(&db), 0.08).caption_visible);
     put(&mut s.scanner, 0x260, 0u16.to_le_bytes());
     for dt in [20.1, 10.0, 15.0, 15.0, 240.0] {
         let quiet = s.tick(2, Some(&db), dt);
         assert!(quiet.visible && quiet.card_alpha > 0.0);
-        assert_eq!(quiet.location_text.as_deref(), Some("港口"));
+        assert_eq!(quiet.location_text.as_deref(), Some("Harbor"));
         assert!(!quiet.caption_visible && !quiet.major_event.visible);
     }
     assert!(s.snapshot.police.report_age_sec >= 300.0);
@@ -203,7 +203,7 @@ fn a_new_pursuit_does_not_restore_a_suppressed_clip() {
             s.cfg.police.display = leonida_core::ChannelDisplayMode::Off;
         }
         assert!(!s.tick(0, Some(&db), 0.08).visible);
-        s.cfg.police.display = leonida_core::ChannelDisplayMode::TargetOnly;
+        s.cfg.police.display = leonida_core::ChannelDisplayMode::On;
         let live = s.tick(1, Some(&db), 0.08);
         assert!(!live.visible && live.card_alpha == 0.0);
         assert!(!live.caption_visible && live.location_text.is_none());
@@ -230,7 +230,7 @@ fn gaining_stars_promotes_the_report_without_restarting_its_caption() {
     assert!(s.tick(0, Some(&db), 0.08).caption_visible);
     let live = s.tick(1, Some(&db), 1.6);
     assert!(live.caption_visible);
-    assert_eq!(live.location_text.as_deref(), Some("港口"));
+    assert_eq!(live.location_text.as_deref(), Some("Harbor"));
     assert!(!s.tick(1, Some(&db), 1.4).caption_visible);
 }
 
@@ -491,20 +491,19 @@ fn real_scanner_wave_lookup_and_hud() {
     };
     assert!(db.police.loaded);
     let mut s = Scanner::new();
+    s.cfg.police.show_status_card = true;
     let live = s.tick(2, Some(&db), 0.08);
     assert!(live.visible && live.caption_visible && live.card_alpha == 0.0);
-    assert!(!live.caption_source.is_empty() && !live.caption_translated.is_empty());
+    assert!(!live.caption_source.is_empty());
     assert_eq!(live.visual_state, PoliceVisualState::None);
     assert!(!live.has_dispatch_facts() && !live.major_event.visible);
     let (_, track) = db.police.resolve_u32(WAVE).unwrap();
     assert_eq!(track.id, "audio_68c21000_0978ff02");
-    assert_eq!(live.caption_translated, track.cues[0].translated);
+    assert_eq!(live.caption_source, track.cues[0].source);
 
     put(&mut s.player, 0xa38, 0x9ce7_0da3u32.to_le_bytes());
     let vehicle = s.tick(2, Some(&db), 0.08);
     assert!(vehicle.card_alpha > 0.0);
-    assert!(vehicle.caption_translated.contains("肌肉车"));
-    assert_eq!(vehicle.mobility_text.as_deref(), Some("驾车 · 肌肉车"));
     put(&mut s.player, 0xa38, 0x81ab_c8fcu32.to_le_bytes());
     assert_eq!(
         s.tick(2, Some(&db), 0.08).visual_state,

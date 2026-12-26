@@ -85,7 +85,7 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
             encoding="utf-8",
         )
 
-    game = temp / "游戏 GTA VI"
+    game = temp / "Game GTA VI"
     game.mkdir()
     game_exe = game / "game_scarlett_master.exe"
     game_exe.touch()
@@ -251,7 +251,7 @@ def exercise(exe, temp, release_dir, db=None, fetch=False, recovery=False):
             )
             busy = run("--dir", mods, ok=False)
             require(process.poll() is None, "game fixture exited during the check")
-            require("游戏" in busy["error"], busy)
+            require("game" in busy["error"].lower(), busy)
         finally:
             busy_marker.unlink(missing_ok=True)
     digest = hashlib.sha256((mods / "LeonidaSub.asi").read_bytes()).hexdigest()

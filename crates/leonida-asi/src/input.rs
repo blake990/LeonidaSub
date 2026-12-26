@@ -1,5 +1,6 @@
 use crate::{
-    emergency_hide_overlay_hwnd, HIDE_ON_INTERRUPT, IS_PRIMARY_INSTANCE, OVERLAY_HWND_RAW,
+    emergency_hide_overlay_hwnd, signal_overlay_interrupt, HIDE_ON_INTERRUPT, IS_PRIMARY_INSTANCE,
+    OVERLAY_HWND_RAW,
 };
 use leonida_core::config::HotkeysConfig;
 use leonida_core::controls::{Chord, ALT, CTRL, SHIFT};
@@ -7,7 +8,6 @@ use leonida_vicehook::types::Bool;
 use parking_lot::Mutex;
 use std::sync::atomic::Ordering;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
 };
@@ -21,12 +21,14 @@ struct Keyboard {
     target: usize,
     hotkeys: HotkeysConfig,
     panel_open: bool,
+    history_open: bool,
     pending: Vec<Chord>,
 }
 
 static KEYBOARD: Mutex<Option<Keyboard>> = Mutex::new(None);
 
 pub fn detach() {
+    crate::controller::detach();
     *KEYBOARD.lock() = None;
 }
 
@@ -35,23 +37,19 @@ pub fn attach(target: usize, hotkeys: &HotkeysConfig) {
         target,
         hotkeys: hotkeys.clone(),
         panel_open: false,
+        history_open: false,
         pending: Vec::new(),
     });
+    crate::controller::attach();
 }
 
-pub fn update(hotkeys: &HotkeysConfig, panel_open: bool) {
+pub fn update(hotkeys: &HotkeysConfig, panel_open: bool, history_open: bool) {
     if let Some(state) = KEYBOARD.lock().as_mut() {
         state.hotkeys = hotkeys.clone();
         state.panel_open = panel_open;
+        state.history_open = history_open;
     }
-}
-
-pub fn system_locale() -> &'static str {
-    if unsafe { GetUserDefaultUILanguage() } & 0x03ff == 4 {
-        "zh"
-    } else {
-        "en"
-    }
+    crate::controller::set_panel_open(panel_open || history_open);
 }
 
 fn accepts_input(target: usize) -> bool {
@@ -94,7 +92,7 @@ pub fn take(in_view: bool) -> Option<Vec<Chord>> {
         let state = queue.as_mut()?;
         (
             state.target,
-            state.panel_open,
+            state.panel_open || state.history_open,
             std::mem::take(&mut state.pending),
         )
     };
@@ -113,36 +111,52 @@ pub unsafe extern "C" fn on_keyboard(
     was_down: Bool,
     is_up: Bool,
 ) {
-    if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) || is_up != 0 || was_down != 0 {
-        return;
-    }
-    if Chord::interrupts(vk, with_alt != 0) {
-        HIDE_ON_INTERRUPT.store(true, Ordering::Release);
-        emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
-        return;
-    }
-    if !Chord::accepts_key(vk) {
-        return;
-    }
-    let down = |key| GetKeyState(key) < 0;
-    if down(0x5b) || down(0x5c) {
-        return;
-    }
-    let key = Chord {
-        vk,
-        mods: (u8::from(down(0x11)) * CTRL)
-            | (u8::from(down(0x10)) * SHIFT)
-            | (u8::from(with_alt != 0 || down(0x12)) * ALT),
-    };
-    let Some(target) = KEYBOARD.lock().as_ref().and_then(|state| {
-        (state.panel_open || !state.pending.is_empty() || state.hotkeys.action(key).is_some())
-            .then_some(state.target)
-    }) else {
-        return;
-    };
-    if accepts_input(target) {
-        if let Some(state) = KEYBOARD.lock().as_mut().filter(|s| s.target == target) {
-            state.pending.push(key);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !IS_PRIMARY_INSTANCE.load(Ordering::Relaxed) || is_up != 0 {
+            return;
         }
-    }
+        if was_down != 0 {
+            let allow_repeat = matches!(vk, 0x26 | 0x28 | 0x21 | 0x22)
+                && KEYBOARD
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|s| s.history_open && !s.panel_open);
+            if !allow_repeat {
+                return;
+            }
+        }
+        if Chord::interrupts(vk, with_alt != 0) {
+            HIDE_ON_INTERRUPT.store(true, Ordering::Release);
+            signal_overlay_interrupt();
+            emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
+            return;
+        }
+        if !Chord::accepts_key(vk) {
+            return;
+        }
+        let down = |key| GetKeyState(key) < 0;
+        if down(0x5b) || down(0x5c) {
+            return;
+        }
+        let key = Chord {
+            vk,
+            mods: (u8::from(down(0x11)) * CTRL)
+                | (u8::from(down(0x10)) * SHIFT)
+                | (u8::from(with_alt != 0 || down(0x12)) * ALT),
+        };
+        let Some(target) = KEYBOARD.lock().as_ref().and_then(|state| {
+            (state.panel_open
+                || state.history_open
+                || !state.pending.is_empty()
+                || state.hotkeys.action(key).is_some())
+            .then_some(state.target)
+        }) else {
+            return;
+        };
+        if accepts_input(target) {
+            if let Some(state) = KEYBOARD.lock().as_mut().filter(|s| s.target == target) {
+                state.pending.push(key);
+            }
+        }
+    }));
 }

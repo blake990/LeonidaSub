@@ -1,6 +1,5 @@
 # Releasing LeonidaSub
 
-English · [简体中文](releasing.zh-CN.md)
 
 Run from the repository root in Git Bash on Windows x64. Match [CI](../.github/workflows/ci.yml) for Rust MSVC and Python. Use the Windows SDK, MSVC build tools, rustfmt, Clippy and an authenticated GitHub CLI.
 
@@ -54,7 +53,7 @@ mods='D:/Games/GTA VI/mods'
 python scripts/deploy_local.py "$mods" 'D:/ModBackups' --from-archive target/dist/LeonidaSub-windows-x64.zip
 ```
 
-Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. After hearing a captioned call, run `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` to check for audio progress, a track match and live caption output since the latest startup. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.en.md) clear of native status bars. Check that queued speech stays silent on screen until audio starts. During a pursuit, check the board after 45 seconds of radio silence and again when the pursuit ends.
+Press **Insert** in gameplay to reload all ViceHook plugins. Check startup with `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log"`. Toggle **End** twice. After hearing a captioned call, run `python scripts/smoke_asi.py --verify-log "$mods/LeonidaSub.probe.log" --require-dispatch` to check for audio progress, a track match and live caption output since the latest startup. In live play, check song transitions, NPC speech, car radio above dialogue, dispatch below it and [board visibility](police.md) clear of native status bars. Check that queued speech stays silent on screen until audio starts. During a pursuit, check the board after 45 seconds of radio silence and again when the pursuit ends.
 
 Record the commit and ASI hash with each result. Label fixture, **End** preview and live gameplay separately. Check that zero wanted stars and silence produce no dispatch captions. On a live call, match the audible line, screen timestamp and probe event. Verify [interface language and per-channel fallback](settings.md) separately. Check that focus loss leaves the foreground application’s shortcuts alone. Save only redacted excerpts for public reports. Exclude account names, personal paths, signed URLs, full logs and setup reports.
 

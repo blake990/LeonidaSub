@@ -21,7 +21,10 @@ const PROGRAM: &[u8] = include_bytes!(env!("LEONIDA_PROGRAM"));
 pub const DATABASE: &str = include_str!("../library.txt");
 
 fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
-    ensure!(!bytes.is_empty(), "请使用包含插件的完整安装程序");
+    ensure!(
+        !bytes.is_empty(),
+        "Use the full installer containing the plugin"
+    );
     let mut reader = XzReader::new(Cursor::new(bytes), false);
     for name in names.lines() {
         let mut size = [0; 8];
@@ -32,10 +35,13 @@ fn extract(bytes: &[u8], names: &str, destination: &Path) -> Result<()> {
         let mut file = File::create_new(path)?;
         ensure!(
             size > 0 && io::copy(&mut reader.by_ref().take(size), &mut file)? == size,
-            "安装包损坏：{name}"
+            "Corrupted package entry: {name}"
         );
     }
-    ensure!(reader.read(&mut [0])? == 0, "安装包内容不匹配");
+    ensure!(
+        reader.read(&mut [0])? == 0,
+        "Unexpected trailing package data"
+    );
     Ok(())
 }
 
@@ -57,14 +63,14 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>
         .arg(to)
         .env(
             "LEONIDASUB_ARCHIVES",
-            exe.parent().context("安装程序目录无效")?,
+            exe.parent().context("Invalid installer folder")?,
         )
         .env("LEONIDASUB_SETUP", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
-        .context("无法启动字幕下载工具")?;
+        .context("Could not start subtitle download tool")?;
     let reader = BufReader::new(child.stdout.take().unwrap());
     let mut hashes = Vec::new();
     let result = std::thread::scope(|scope| -> Result<_> {
@@ -79,11 +85,14 @@ fn fetch(stage: &Path, to: &Path, progress: impl Fn(&str)) -> Result<Vec<String>
                 progress(&line);
             }
         }
-        Ok(wait.join().ok().context("等待下载工具时发生错误")??)
+        Ok(wait
+            .join()
+            .ok()
+            .context("Error waiting for subtitle download tool")??)
     })?;
     ensure!(
         result.status.success(),
-        "字幕安装失败。请检查网络和磁盘空间后重试，已校验的缓存可继续使用。也可把 LocalizationPlus 2026.12.7 原版 ZIP 放在安装程序旁。\n{}",
+        "Subtitle install failed. Check your connection and free disk space, then retry. Validated cache files will be reused. You can also place the original LocalizationPlus 2026.12.7 ZIPs beside Setup.\n{}",
         String::from_utf8_lossy(&result.stderr).trim()
     );
     Ok(hashes)
@@ -105,7 +114,8 @@ struct Program {
 impl Program {
     fn prepare(mods: &Path, root: &Path) -> Result<Self> {
         let before = Snapshot::read(mods)?;
-        extract(PROGRAM, FILES, root).context("解压插件失败，请重新下载完整安装程序")?;
+        extract(PROGRAM, FILES, root)
+            .context("Failed to extract plugin; re-download the full installer")?;
         let hashes = Snapshot::read(root)?.files;
         let mut updated = Vec::new();
         let mut custom = Vec::new();
@@ -133,15 +143,15 @@ impl Program {
         if let Some(version) = &self.before.version {
             ensure!(
                 program::parse_semver(version)
-                    .context("无效的已安装版本，请检查 LeonidaSub.install.json")?
-                    <= program::parse_semver(crate::VERSION).context("安装程序版本无效")?,
-                "已安装 {version}。请下载同版本或更高版本的安装程序。"
+                    .context("Invalid installed version in LeonidaSub.install.json")?
+                    <= program::parse_semver(crate::VERSION).context("Invalid installer version")?,
+                "Version {version} is already installed. Download the same or newer version of Setup."
             );
         }
         ensure!(
             self.custom.is_empty() || save,
-            "这些程序文件存在本地改动，已保留：{}。请将其移出插件目录，或选择“保留改动并修复”（--repair --save-changes）后重试。",
-            self.custom.join("、")
+            "These program files were modified locally and kept in place: {}. Move them out of the mods folder, or run Repair and save changes (--repair --save-changes).",
+            self.custom.join(", ")
         );
         Ok(())
     }
@@ -169,12 +179,16 @@ fn commit(
     let mut backup = None;
     let mut replace = |from: PathBuf, to: PathBuf, file: bool| -> Result<()> {
         let previous = if !file {
-            ensure!(!to.try_exists()?, "目标字幕库已存在");
+            ensure!(!to.try_exists()?, "Target subtitle library already exists");
             None
         } else if path_exists(&to, false)? {
             let old = stage.path().join(format!("saved-{}", changes.len()));
-            fs::rename(&to, &old)
-                .with_context(|| format!("无法备份 {}，请先关闭游戏和更新器", to.display()))?;
+            fs::rename(&to, &old).with_context(|| {
+                format!(
+                    "Cannot back up {}; close the game and updater first",
+                    to.display()
+                )
+            })?;
             Some(old)
         } else {
             None
@@ -182,7 +196,7 @@ fn commit(
         changes.push(Change { to, previous, from });
         let change = changes.last().unwrap();
         fs::rename(&change.from, &change.to)
-            .with_context(|| format!("无法安装 {}", change.to.display()))
+            .with_context(|| format!("Cannot install {}", change.to.display()))
     };
     let result = (|| -> Result<()> {
         if let Some((plan, config)) = install {
@@ -208,7 +222,7 @@ fn commit(
                 fs::copy(mods.join(name), &copy)?;
                 ensure!(
                     program::digest(&copy)? == program.before.files[name],
-                    "文件已改变，请重试：{name}"
+                    "File changed during operation; retry: {name}"
                 );
             }
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -248,7 +262,7 @@ fn commit(
         }
         if failed {
             bail!(
-                "{error:#}\n回滚受阻，原文件保存在 {}",
+                "{error:#}\nRollback failed; original files are saved in {}",
                 stage.keep().display()
             );
         }
@@ -296,7 +310,7 @@ fn index_radio_best_effort(
     let Some(archive) = find_audio_rpf(target) else {
         return false;
     };
-    progress("正在索引本地电台节目...");
+    progress("Indexing local radio programs...");
     Command::new(pack_exe)
         .args(["index-radio"])
         .arg(&archive)
@@ -311,7 +325,10 @@ fn index_radio_best_effort(
 pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> Result<[usize; 4]> {
     let mods = &target.mods;
     preflight(target)?;
-    ensure!(!discovery::running(target), "请先退出游戏再安装");
+    ensure!(
+        !discovery::running(target),
+        "Close the game before installing"
+    );
     let _lock = program::lock(mods)?;
     let stage = tempfile::Builder::new()
         .prefix(".LeonidaSub-")
@@ -327,28 +344,32 @@ pub fn install(target: &Installation, plan: &Plan, progress: impl Fn(&str)) -> R
     }
     let mut hashes = Vec::new();
     let tracks = if plan.tracks.is_some() {
-        library::inspect(&plan.db, &plan.language)?
+        library::inspect(&plan.db)?
     } else {
         let db = root.join("db");
         if BUNDLE.is_empty() {
             hashes = fetch(root, &db, &progress)?;
         } else {
-            extract(BUNDLE, DATABASE, &db).context("解压字幕库失败，请检查可用磁盘空间")?;
+            extract(BUNDLE, DATABASE, &db)
+                .context("Failed to extract subtitle library; check free disk space")?;
         }
         index_radio_best_effort(&root.join("leonidasub-pack.exe"), target, &db, &progress);
-        library::inspect(&db, &plan.language).context("四路字幕库校验失败")?
+        library::inspect(&db).context("Subtitle library check failed")?
     };
     preflight(target)?;
     ensure!(
         !discovery::running(target),
-        "检测到游戏已启动，请退出后重试"
+        "Game started during installation; close it and retry"
     );
     let current = mods.join(CONFIG);
     let unchanged = match &plan.original {
         Some(text) => fs::read_to_string(current)? == *text,
         None => !current.try_exists()?,
     };
-    ensure!(unchanged, "配置在安装期间被修改，请重新运行安装器");
+    ensure!(
+        unchanged,
+        "Settings changed during installation; re-run Setup"
+    );
     program.before.recheck(mods)?;
     commit(mods, stage, Some((plan, config.is_some())), &program)?;
     if plan.tracks.is_some() {
@@ -385,10 +406,17 @@ fn uninstall(mods: &Path, stage: tempfile::TempDir, remove: &[String]) -> Result
                 failed |= fs::rename(saved, original).is_err();
             }
             if failed {
-                bail!("卸载回滚受阻，请从 {} 恢复文件", stage.keep().display());
+                bail!(
+                    "Uninstall rollback failed; restore files from {}",
+                    stage.keep().display()
+                );
             }
-            return Err(err)
-                .with_context(|| format!("请关闭游戏和更新器再重试卸载 {}", from.display()));
+            return Err(err).with_context(|| {
+                format!(
+                    "Close the game and updater, then retry removing {}",
+                    from.display()
+                )
+            });
         }
         done.push((to, from));
     }
@@ -406,12 +434,12 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
     let repair = op == Maintenance::Repair;
     ensure!(
         !repair || detected(mods),
-        "未找到已安装的程序，请先选择一键安装。"
+        "No existing installation found; choose Install first."
     );
     let _lock = if check {
         None
     } else {
-        ensure!(!discovery::running(target), "请先退出游戏再重试");
+        ensure!(!discovery::running(target), "Close the game and retry");
         Some(program::lock(mods)?)
     };
     let stage = if check {
@@ -441,7 +469,7 @@ pub fn maintain(target: &Installation, op: Maintenance, check: bool, save: bool)
         program.before.recheck(mods)?;
         ensure!(
             !discovery::running(target),
-            "检测到游戏已启动，请退出后重试"
+            "Game started during operation; close it and retry"
         );
         if repair {
             program.permit(save)?;

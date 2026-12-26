@@ -1,11 +1,12 @@
 use crate::NpcIndex;
 use anyhow::Result;
-use leonida_core::SubtitleCue;
-use rusqlite::{Connection, OpenFlags};
+use leonida_core::{normalize_english_contractions, SubtitleCue};
+use rusqlite::Connection;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::JoinHandle;
 
 #[derive(Debug, Clone)]
 pub struct PoliceTrack {
@@ -36,10 +37,10 @@ impl PoliceTrack {
                 .cues
                 .iter()
                 .all(|c| c.speaker.as_deref().is_none_or(|s| s.trim().is_empty()))
-            && self.cues.iter().any(|c| {
-                c.end_sec > c.start_sec
-                    && (!c.source.trim().is_empty() || !c.translated.trim().is_empty())
-            })
+            && self
+                .cues
+                .iter()
+                .any(|c| c.end_sec > c.start_sec && !c.source.trim().is_empty())
     }
 
     pub fn is_dispatch(&self) -> bool {
@@ -64,6 +65,56 @@ impl PoliceTrack {
                 .as_array()
                 .is_some_and(|effects| !effects.is_empty())
     }
+
+    pub fn speaker_label_from_parts(is_dispatch: bool, cue_speaker: Option<&str>) -> &'static str {
+        match cue_speaker.map(str::trim) {
+            Some("空中警用扩音") => "Heli",
+            Some("机场塔台") => "Air Traffic",
+            Some("Central/heli dispatch") => "Dispatch",
+            _ => {
+                if is_dispatch {
+                    "Dispatch"
+                } else {
+                    "Officer (Radio)"
+                }
+            }
+        }
+    }
+
+    pub fn history_speaker_label(&self, cue: &SubtitleCue) -> &'static str {
+        Self::speaker_label_from_parts(self.is_dispatch(), cue.speaker.as_deref())
+    }
+}
+
+#[cfg(test)]
+mod speaker_label_tests {
+    use super::*;
+
+    #[test]
+    fn maps_police_speaker_labels_correctly() {
+        let cue = |speaker: Option<&str>| SubtitleCue {
+            start_sec: 0.0,
+            end_sec: 1.0,
+            source: "Unit 1".into(),
+            speaker: speaker.map(str::to_owned),
+        };
+        let track = PoliceTrack {
+            n: 0,
+            id: "t".into(),
+            title: String::new(),
+            duration_sec: 1.0,
+            cues: vec![],
+            ui_annotation: None,
+        };
+        assert_eq!(track.history_speaker_label(&cue(Some("空中警用扩音"))), "Heli");
+        assert_eq!(track.history_speaker_label(&cue(Some("机场塔台"))), "Air Traffic");
+        assert_eq!(track.history_speaker_label(&cue(Some("Central/heli dispatch"))), "Dispatch");
+        assert_eq!(track.history_speaker_label(&cue(Some(""))), "Officer (Radio)");
+        assert_eq!(
+            PoliceTrack::speaker_label_from_parts(true, None),
+            "Dispatch"
+        );
+    }
 }
 
 struct Variant {
@@ -82,7 +133,53 @@ impl Variant {
 
 const DURATION_MATCH_TOLERANCE_MS: u32 = 150;
 const SAMPLE_ROUNDING_MS: u32 = 1;
-const SOURCE_CACHE_CAP: usize = 256;
+const SOURCE_CACHE_CAP: usize = 2048;
+
+struct LookupWorker {
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for LookupWorker {
+    fn drop(&mut self) {
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct SharedPoliceCache {
+    entries: FxHashMap<String, Option<PoliceTrack>>,
+    order: std::collections::VecDeque<String>,
+    in_flight: FxHashSet<String>,
+}
+
+impl SharedPoliceCache {
+    fn get(&self, key: &str) -> Option<&Option<PoliceTrack>> {
+        self.entries.get(key)
+    }
+
+    fn insert(&mut self, key: String, value: Option<PoliceTrack>) {
+        self.in_flight.remove(&key);
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.entries.entry(key.clone())
+        {
+            e.insert(value);
+            return;
+        }
+        if self.entries.len() >= SOURCE_CACHE_CAP {
+            let evict = SOURCE_CACHE_CAP / 2;
+            for _ in 0..evict {
+                if let Some(old) = self.order.pop_front() {
+                    self.entries.remove(&old);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
 
 #[derive(Default)]
 pub struct PoliceIndex {
@@ -101,7 +198,101 @@ pub struct PoliceIndex {
     legacy_collisions: FxHashSet<u32>,
     sub_conn: Option<Mutex<Connection>>,
     meta_conn: Option<Mutex<Connection>>,
-    source_cache: Mutex<FxHashMap<String, Option<PoliceTrack>>>,
+    source_cache: Arc<Mutex<SharedPoliceCache>>,
+    worker_tx: Option<mpsc::Sender<String>>,
+    _worker: Option<LookupWorker>,
+}
+
+fn query_source_from_conns(
+    sub_conn: Option<&Connection>,
+    meta_conn: Option<&Connection>,
+    audio_id: &str,
+) -> Option<PoliceTrack> {
+    let mut cues = Vec::new();
+    let mut max_end: f32 = 0.0;
+
+    if let Some(conn) = sub_conn {
+        if let Ok(mut stmt) = conn.prepare_cached(
+            "SELECT a, b, COALESCE(src, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
+        ) {
+            if let Ok(mut rows) = stmt.query([audio_id]) {
+                while let Ok(Some(row)) = rows.next() {
+                    if let (Ok(a), Ok(b), Ok(src), Ok(speaker)) = (
+                        row.get::<_, f64>(0),
+                        row.get::<_, f64>(1),
+                        row.get::<_, String>(2),
+                        row.get::<_, Option<String>>(3),
+                    ) {
+                        if src.trim().is_empty() {
+                            continue;
+                        }
+                        let end_f = b as f32;
+                        if end_f > max_end {
+                            max_end = end_f;
+                        }
+                        cues.push(SubtitleCue {
+                            start_sec: a as f32,
+                            end_sec: end_f,
+                            source: normalize_english_contractions(&src).into_owned(),
+                            speaker,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut ui_annotation = None;
+    if let Some(conn) = meta_conn {
+        if let Ok(mut stmt) = conn
+            .prepare_cached("SELECT metadata_json FROM audio_metadata WHERE asset_id = ?1 LIMIT 1")
+        {
+            if let Ok(mj) = stmt.query_row([audio_id], |r| r.get::<_, String>(0)) {
+                ui_annotation = Some(mj);
+            }
+        }
+    }
+
+    if cues.is_empty() && ui_annotation.is_none() {
+        None
+    } else {
+        Some(PoliceTrack {
+            n: 0,
+            title: audio_id.to_owned(),
+            id: audio_id.to_owned(),
+            duration_sec: max_end,
+            cues,
+            ui_annotation,
+        })
+    }
+}
+
+fn spawn_lookup_worker(
+    sub_path: PathBuf,
+    meta_path: Option<PathBuf>,
+    cache: Arc<Mutex<SharedPoliceCache>>,
+) -> Option<(mpsc::Sender<String>, LookupWorker)> {
+    let (tx, rx) = mpsc::channel::<String>();
+    let thread = std::thread::Builder::new()
+        .name("leonida-police-db".into())
+        .spawn(move || {
+            let sub_conn = open_ro(&sub_path).ok();
+            let meta_conn = meta_path.as_deref().and_then(|p| open_ro(p).ok());
+            while let Ok(audio_id) = rx.recv() {
+                let found =
+                    query_source_from_conns(sub_conn.as_ref(), meta_conn.as_ref(), &audio_id);
+                if let Ok(mut guard) = cache.lock() {
+                    guard.insert(audio_id, found);
+                }
+            }
+        })
+        .ok()?;
+    Some((
+        tx,
+        LookupWorker {
+            thread: Some(thread),
+        },
+    ))
 }
 
 impl std::fmt::Debug for PoliceIndex {
@@ -181,6 +372,16 @@ impl PoliceIndex {
                     } else {
                         None
                     };
+                    let source_cache = Arc::new(Mutex::new(SharedPoliceCache::default()));
+                    let worker = spawn_lookup_worker(
+                        sub_path.clone(),
+                        meta_path.is_file().then(|| meta_path.clone()),
+                        Arc::clone(&source_cache),
+                    );
+                    let (worker_tx, _worker) = match worker {
+                        Some((tx, w)) => (Some(tx), Some(w)),
+                        None => (None, None),
+                    };
 
                     return Ok(Self {
                         loaded: indexed_sources > 0,
@@ -190,6 +391,9 @@ impl PoliceIndex {
                         alternate_sources,
                         sub_conn: Some(Mutex::new(sub_conn)),
                         meta_conn,
+                        source_cache,
+                        worker_tx,
+                        _worker,
                         ..Default::default()
                     });
                 }
@@ -205,23 +409,24 @@ impl PoliceIndex {
         if sub_path.is_file() {
             if let Ok(sub_conn) = open_ro(&sub_path) {
                 if let Ok(mut stmt) = sub_conn.prepare_cached(
-                    "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
+                    "SELECT audio_id, a, b, COALESCE(src, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
                 ) {
                     if let Ok(mut rows) = stmt.query([]) {
                         while let Ok(Some(row)) = rows.next() {
-                            if let (Ok(audio_id), Ok(a), Ok(b), Ok(src), Ok(zh), Ok(speaker)) = (
+                            if let (Ok(audio_id), Ok(a), Ok(b), Ok(src), Ok(speaker)) = (
                                 row.get::<_, String>(0),
                                 row.get::<_, f64>(1),
                                 row.get::<_, f64>(2),
                                 row.get::<_, String>(3),
-                                row.get::<_, String>(4),
-                                row.get::<_, Option<String>>(5),
+                                row.get::<_, Option<String>>(4),
                             ) {
+                                if src.trim().is_empty() {
+                                    continue;
+                                }
                                 cues_by_audio.entry(audio_id).or_default().push(SubtitleCue {
                                     start_sec: a as f32,
                                     end_sec: b as f32,
-                                    source: src,
-                                    translated: zh,
+                                    source: normalize_english_contractions(&src).into_owned(),
                                     speaker,
                                 });
                                 cue_count += 1;
@@ -348,7 +553,26 @@ impl PoliceIndex {
 
     /// The upper three bits of a runtime wave are absent from the audio archive stream ID.
     /// Colliding streams need an independent match on the playing sound's duration.
+    /// Non-blocking dispatch lookup for GTA VI's script thread: returns immediately on cache hit,
+    /// or enqueues a background SQLite lookup and returns `None` until ready on a subsequent tick.
+    pub fn resolve_dispatch_nonblocking(
+        &self,
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        self.resolve_dispatch_inner(wave, duration_ms, true)
+    }
+
     pub fn resolve_dispatch(&self, wave: u32, duration_ms: Option<u32>) -> Option<PoliceTrack> {
+        self.resolve_dispatch_inner(wave, duration_ms, false)
+    }
+
+    fn resolve_dispatch_inner(
+        &self,
+        wave: u32,
+        duration_ms: Option<u32>,
+        nonblocking: bool,
+    ) -> Option<PoliceTrack> {
         if wave == 0 || wave == u32::MAX {
             return None;
         }
@@ -370,15 +594,30 @@ impl PoliceIndex {
             stream
         };
         if let Some(bank) = self.wave_to_bank.get(&key) {
-            return self.load_source(format!("audio_{bank:x}_{key:08x}"));
+            let id = format!("audio_{bank:x}_{key:08x}");
+            return if nonblocking {
+                self.try_load_source_async(id)
+            } else {
+                self.load_source(id)
+            };
         }
         let variants = self.alternate_sources.get(&key)?;
         if let [single] = variants.as_slice() {
-            return self.load_source(single.id.to_string());
+            let id = single.id.to_string();
+            return if nonblocking {
+                self.try_load_source_async(id)
+            } else {
+                self.load_source(id)
+            };
         }
         let expected = duration_ms.filter(|&ms| ms > 0)?;
         let unique = select_variant_by_duration(variants, expected)?;
-        self.load_source(unique.id.to_string())
+        let id = unique.id.to_string();
+        if nonblocking {
+            self.try_load_source_async(id)
+        } else {
+            self.load_source(id)
+        }
     }
 
     /// Nearby speech only. An ambiguous NPC match must not turn into a police caption.
@@ -390,6 +629,30 @@ impl PoliceIndex {
         wave: u32,
         duration_ms: Option<u32>,
     ) -> Option<PoliceTrack> {
+        self.resolve_officer_inner(npc, container, voices, wave, duration_ms, false)
+    }
+
+    /// Non-blocking variant of `resolve_officer` for the script thread.
+    pub fn resolve_officer_nonblocking(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        self.resolve_officer_inner(npc, container, voices, wave, duration_ms, true)
+    }
+
+    fn resolve_officer_inner(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+        nonblocking: bool,
+    ) -> Option<PoliceTrack> {
         let expected = duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX)?;
         if npc.by_stream_id.contains_key(&(wave & 0x1fff_ffff))
             || npc.by_name_joaat.contains_key(&wave)
@@ -397,7 +660,7 @@ impl PoliceIndex {
             return None;
         }
         let bank = npc.speech_bank(container, voices).ok()?;
-        let track = self.resolve_recording(wave, Some(expected), bank)?;
+        let track = self.resolve_recording(wave, Some(expected), bank, nonblocking)?;
         if npc.by_audio_id.contains_key(&track.id) || !track.is_officer() {
             return None;
         }
@@ -420,7 +683,40 @@ impl PoliceIndex {
             wave,
             duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX),
             bank,
+            false,
         )
+    }
+
+    /// Non-blocking variant of `resolve_one_shot` for the script thread.
+    pub fn resolve_one_shot_nonblocking(
+        &self,
+        npc: &NpcIndex,
+        container: u32,
+        voices: [u32; 2],
+        wave: u32,
+        duration_ms: Option<u32>,
+    ) -> Option<PoliceTrack> {
+        let bank = npc.speech_bank(container, voices).ok()?;
+        self.resolve_recording(
+            wave,
+            duration_ms.filter(|&ms| ms != 0 && ms != u32::MAX),
+            bank,
+            true,
+        )
+    }
+
+    /// Returns whether a background lookup for `audio_id` is currently queued/running.
+    pub fn is_lookup_pending(&self, audio_id: &str) -> bool {
+        self.source_cache
+            .lock()
+            .is_ok_and(|c| c.in_flight.contains(audio_id))
+    }
+
+    /// Returns whether any background police database lookup is currently queued/running.
+    pub fn has_pending_lookups(&self) -> bool {
+        self.source_cache
+            .lock()
+            .is_ok_and(|c| !c.in_flight.is_empty())
     }
 
     fn resolve_recording(
@@ -428,6 +724,7 @@ impl PoliceIndex {
         wave: u32,
         duration_ms: Option<u32>,
         bank: Option<u64>,
+        nonblocking: bool,
     ) -> Option<PoliceTrack> {
         let stream = wave & 0x1fff_ffff;
         if stream == 0 || wave == u32::MAX {
@@ -454,10 +751,15 @@ impl PoliceIndex {
             if bank.is_none() && winner.duration_ms.abs_diff(expected) > SAMPLE_ROUNDING_MS {
                 return None;
             }
-            return self.load_source(winner.id.to_string());
+            let id = winner.id.to_string();
+            return if nonblocking {
+                self.try_load_source_async(id)
+            } else {
+                self.load_source(id)
+            };
         }
         let track = if self.tracks.is_empty() {
-            self.resolve_dispatch(stream, None)?
+            self.resolve_dispatch_inner(stream, None, nonblocking)?
         } else {
             let mut selected = None;
             for key in [wave, stream] {
@@ -485,76 +787,34 @@ impl PoliceIndex {
         Some(track)
     }
 
+    fn try_load_source_async(&self, audio_id: String) -> Option<PoliceTrack> {
+        if let Ok(mut cache) = self.source_cache.lock() {
+            if let Some(cached) = cache.get(&audio_id) {
+                return cached.clone();
+            }
+            if let Some(ref tx) = self.worker_tx {
+                if cache.in_flight.insert(audio_id.clone()) {
+                    let _ = tx.send(audio_id);
+                }
+                return None;
+            }
+        }
+        self.load_source(audio_id)
+    }
+
     fn load_source(&self, audio_id: String) -> Option<PoliceTrack> {
         if let Ok(cache) = self.source_cache.lock() {
             if let Some(cached) = cache.get(&audio_id) {
                 return cached.clone();
             }
         }
-        let mut cues = Vec::new();
-        let mut max_end: f32 = 0.0;
-
-        if let Some(ref conn_mtx) = self.sub_conn {
-            if let Ok(conn) = conn_mtx.lock() {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue WHERE audio_id = ?1 ORDER BY a",
-                ) {
-                    if let Ok(mut rows) = stmt.query([&audio_id]) {
-                        while let Ok(Some(row)) = rows.next() {
-                            if let (Ok(a), Ok(b), Ok(src), Ok(zh), Ok(speaker)) = (
-                                row.get::<_, f64>(0),
-                                row.get::<_, f64>(1),
-                                row.get::<_, String>(2),
-                                row.get::<_, String>(3),
-                                row.get::<_, Option<String>>(4),
-                            ) {
-                                let end_f = b as f32;
-                                if end_f > max_end {
-                                    max_end = end_f;
-                                }
-                                cues.push(SubtitleCue {
-                                    start_sec: a as f32,
-                                    end_sec: end_f,
-                                    source: src,
-                                    translated: zh,
-                                    speaker,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut ui_annotation = None;
-        if let Some(ref meta_mtx) = self.meta_conn {
-            if let Ok(conn) = meta_mtx.lock() {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "SELECT metadata_json FROM audio_metadata WHERE asset_id = ?1 LIMIT 1",
-                ) {
-                    if let Ok(mj) = stmt.query_row([&audio_id], |r| r.get::<_, String>(0)) {
-                        ui_annotation = Some(mj);
-                    }
-                }
-            }
-        }
-
-        let result = if cues.is_empty() && ui_annotation.is_none() {
-            None
-        } else {
-            Some(PoliceTrack {
-                n: 0,
-                title: audio_id.clone(),
-                id: audio_id.clone(),
-                duration_sec: max_end,
-                cues,
-                ui_annotation,
-            })
-        };
+        let sub_guard = self.sub_conn.as_ref().and_then(|m| m.lock().ok());
+        let meta_guard = self.meta_conn.as_ref().and_then(|m| m.lock().ok());
+        let result =
+            query_source_from_conns(sub_guard.as_deref(), meta_guard.as_deref(), &audio_id);
+        drop(sub_guard);
+        drop(meta_guard);
         if let Ok(mut cache) = self.source_cache.lock() {
-            if cache.len() >= SOURCE_CACHE_CAP {
-                cache.clear();
-            }
             cache.insert(audio_id, result.clone());
         }
         result
@@ -675,12 +935,7 @@ pub(super) fn legacy_catalog(dir: &Path) -> Option<Connection> {
 }
 
 fn open_ro(path: &Path) -> Result<Connection> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA cache_size = -4096;");
-    Ok(conn)
+    crate::open_immutable_ro(path)
 }
 
 #[inline]
@@ -737,7 +992,6 @@ mod tests {
                 start_sec: 0.0,
                 end_sec: 1.5,
                 source: "Copy that.".into(),
-                translated: "收到。".into(),
                 speaker: None,
             }],
             ui_annotation: None,

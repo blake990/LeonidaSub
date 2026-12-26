@@ -1,7 +1,7 @@
 use super::{read_copy, read_ptr, Receiver};
 use crate::anchors::ResolvedAnchors;
 use crate::probe::audio::{SoundSlot, BUCKET_BYTES, MAX_SOUNDS, REQUEST_SLOTS, SOUND_SLOTS};
-use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
+use leonida_vicehook::memory::read_bytes_seh;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Reception {
@@ -59,20 +59,10 @@ impl Default for Reception {
     }
 }
 
-// Audio storage may disappear between VirtualQuery and the next instruction.
+// SEH-guarded read with VirtualQuery validation (zero-cost happy path on MSVC x64).
+#[inline]
 fn copy(address: usize, buf: &mut [u8]) -> Option<()> {
-    let mut copied = 0;
-    unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            address as *const _,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            Some(&mut copied),
-        )
-    }
-    .ok()?;
-    (copied == buf.len()).then_some(())
+    read_bytes_seh(address, buf).then_some(())
 }
 
 struct Block<const N: usize>([u8; N]);

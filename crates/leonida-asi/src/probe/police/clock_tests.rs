@@ -2,6 +2,8 @@ use super::*;
 use crate::anchors::ResolvedAnchors;
 use leonida_core::PoliceHudState;
 use leonida_db::PoliceTrack;
+use leonida_vicehook::types::Entity;
+use std::ffi::c_void;
 use std::path::PathBuf;
 
 const WAVE: u32 = 0xda40_09f9;
@@ -29,7 +31,6 @@ fn put<const N: usize>(bytes: &mut [u8], offset: usize, value: [u8; N]) {
 fn cue(text: &str, start_sec: f32, end_sec: f32) -> SubtitleCue {
     SubtitleCue {
         source: text.into(),
-        translated: text.into(),
         start_sec,
         end_sec,
         speaker: Some("Central/heli dispatch".into()),
@@ -886,7 +887,7 @@ fn losing_a_wrapper_at_the_end_of_a_live_sound_never_reissues_its_report() {
     r.tick(2, DURATION - 40, 0.08);
     r.engine
         .police_fsm
-        .apply_annotation(r#"{"clear":true}"#, None, None, 0.0);
+        .apply_annotation(r#"{"clear":true}"#, None, 0.0);
     put(&mut r.scanner, 0x260, 0u16.to_le_bytes());
     assert!(!r.tick(2, DURATION - 35, 0.08).caption_visible);
     put(&mut r.scanner, 0x260, 1u16.to_le_bytes());
@@ -923,7 +924,7 @@ fn a_secondary_keeps_its_consumed_report_across_a_transient_read_and_primary_ove
     assert_eq!(r.tick(2, 0, 0.08).location_text.as_deref(), Some("Pier"));
     r.engine
         .police_fsm
-        .apply_annotation(r#"{"clear":true}"#, None, None, 0.0);
+        .apply_annotation(r#"{"clear":true}"#, None, 0.0);
     put(&mut r.bucket, 0x620c, (GENERATION - 1).to_le_bytes());
     assert!(r.tick(2, 0, 0.08).caption_visible);
     put(&mut r.bucket, 0x620c, GENERATION.to_le_bytes());
@@ -944,7 +945,7 @@ fn a_conflicting_or_missing_request_cannot_steal_a_live_sound_or_replay_a_report
             } else {
                 r.engine
                     .police_fsm
-                    .apply_annotation(r#"{"clear":true}"#, None, None, 0.0);
+                    .apply_annotation(r#"{"clear":true}"#, None, 0.0);
             }
             if missing {
                 put(&mut r.sounds, 0x128, 2u16.to_le_bytes());

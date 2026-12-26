@@ -23,7 +23,7 @@ struct TestDir(PathBuf);
 
 impl TestDir {
     fn new() -> Result<Self> {
-        let dir = env::temp_dir().join(format!("LeonidaSub 自更新 & {}", transaction_id()?));
+        let dir = env::temp_dir().join(format!("LeonidaSub self-update & {}", transaction_id()?));
         fs::create_dir(&dir)?;
         Ok(Self(dir))
     }

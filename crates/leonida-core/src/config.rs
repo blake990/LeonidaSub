@@ -6,13 +6,28 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelDisplayMode {
     Off,
-    TargetOnly,
-    SourceOnly,
-    Bilingual,
+    On,
+}
+
+impl<'de> Deserialize<'de> for ChannelDisplayMode {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "off" => Ok(Self::Off),
+            "on" | "source_only" | "target_only" | "bilingual" => Ok(Self::On),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["off", "on", "source_only", "target_only", "bilingual"],
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +63,25 @@ impl RenderBackend {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderDeviceMode {
+    /// Hardware GPU adapter matched to the target display (default; keeps DWM MPO/DirectFlip fast, falls back to WARP on failure).
+    #[default]
+    Hardware,
+    /// Software WARP CPU rasterizer fallback (isolates overlay from GPU driver queues).
+    Warp,
+}
+
+impl RenderDeviceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Warp => "warp",
+            Self::Hardware => "hardware",
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", content = "nits", rename_all = "snake_case")]
 pub enum HdrWhiteLevelMode {
@@ -62,9 +96,6 @@ pub enum HdrWhiteLevelMode {
 #[serde(default)]
 pub struct GeneralConfig {
     pub enabled: bool,
-    pub ui_language: String,
-    /// Preferred target language code (matches `subtitles.<lang>.sqlite`, e.g. "zh-Hans", "zh-Hant", "en").
-    pub language: String,
     /// Optional explicit directory containing `music/`, `radio/`, `npc/`, `police/`.
     /// When None, auto-discovers relative to ASI directory and sibling `tools/GameSubOverlay/db/GameSub`.
     pub db_dir: Option<PathBuf>,
@@ -78,8 +109,6 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            ui_language: "auto".into(),
-            language: "zh-Hans".to_string(),
             db_dir: None,
             probe_mode: false,
             hide_when_unfocused: true,
@@ -92,10 +121,12 @@ impl Default for GeneralConfig {
 pub struct RenderConfig {
     /// Overlay presentation backend: "dcomp" (default), "single_swapchain", or "layered".
     pub backend: RenderBackend,
+    /// Rendering device: "warp" (default CPU rasterizer) or "hardware" (GPU adapter).
+    pub device: RenderDeviceMode,
     pub outline: bool,
     /// Paper white on HDR displays. SDR output keeps its normal white level.
     pub hdr_white_level: HdrWhiteLevelMode,
-    /// UI scale relative to a 1920 × 1080 reference. The renderer uses 0.5–2.5.
+    /// UI scale relative to a 1920 x 1080 reference. The renderer uses 0.5-2.5.
     pub ui_scale: f32,
     /// Global overlay opacity multiplier (0.0..=1.0).
     pub opacity: f32,
@@ -103,7 +134,7 @@ pub struct RenderConfig {
     pub native_font_path: Option<PathBuf>,
     /// Caption font family, overriding the first family in the custom file.
     pub native_font_family: Option<String>,
-    /// Font for the police panel and CJK lyrics.
+    /// Font for the police panel and lyrics.
     pub ui_font_family: Option<String>,
     /// Overlay frame rate cap in Hz. Zero follows the display refresh rate.
     pub max_fps: u32,
@@ -113,6 +144,7 @@ impl Default for RenderConfig {
     fn default() -> Self {
         Self {
             backend: RenderBackend::Dcomp,
+            device: RenderDeviceMode::Hardware,
             outline: true,
             hdr_white_level: HdrWhiteLevelMode::Auto,
             ui_scale: 1.0,
@@ -138,7 +170,7 @@ pub struct MusicLyricsConfig {
 impl Default for MusicLyricsConfig {
     fn default() -> Self {
         Self {
-            display: ChannelDisplayMode::Bilingual,
+            display: ChannelDisplayMode::On,
             max_visible_lines: 5,
             right_margin_px: 36.0,
             width_px: 440.0,
@@ -158,17 +190,58 @@ pub struct RadioCaptionConfig {
 impl Default for RadioCaptionConfig {
     fn default() -> Self {
         Self {
-            display: ChannelDisplayMode::TargetOnly,
+            display: ChannelDisplayMode::On,
             bottom_margin_px: 142.0,
             max_width_px: 920.0,
         }
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NpcCaptionStyle {
+    /// Sleek dark pill offset slightly aside with a thin angled leader line to the speaker.
+    #[default]
+    OffsetCallout,
+    /// Feathered radial dark ink mist + warm cream text + floating head dot.
+    Mist,
+    /// Translucent frosted dark capsule pill + subtle rim sheen + downward speech tail.
+    Pill,
+    /// Soft warm ivory translucent bubble + dark charcoal text + smooth tail.
+    LightBubble,
+    /// Dark slate card with a cycling coral/amber/sky/mint left speaker accent bar.
+    AccentTag,
+    /// Subtle edge-fading dark ribbon with a tapered warm-gold underline and pointer notch.
+    BottomStrip,
+    /// Snug dark charcoal bar matching GTA VI's native bottom subtitle styling.
+    NativeBar,
+    /// Low-glare matte warm-sand rounded pill with espresso text and rimmed dot.
+    WarmSand,
+}
+
+impl NpcCaptionStyle {
+    pub const ALL: &'static [Self] = &[
+        Self::OffsetCallout,
+        Self::Mist,
+        Self::Pill,
+        Self::LightBubble,
+        Self::AccentTag,
+        Self::BottomStrip,
+        Self::NativeBar,
+        Self::WarmSand,
+    ];
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcOverheadConfig {
     pub display: ChannelDisplayMode,
+    /// Overhead visual style (8 options; default "offset_callout").
+    pub style: NpcCaptionStyle,
+    /// Backdrop density (0.0 = pure floating text, 1.0 = solid backdrop).
+    pub background_opacity: f32,
+    /// Visibility multiplier when the player's body directly blocks a speaker (0.0–1.0; default 0.75).
+    pub blocked_opacity: f32,
     /// Manual size preset shared by radio, dispatch and optionally overhead captions.
     pub native_subtitle_size: NativeSubtitleSize,
     /// Apply the preset above to overhead captions.
@@ -194,7 +267,10 @@ pub struct NpcOverheadConfig {
 impl Default for NpcOverheadConfig {
     fn default() -> Self {
         Self {
-            display: ChannelDisplayMode::TargetOnly,
+            display: ChannelDisplayMode::On,
+            style: NpcCaptionStyle::OffsetCallout,
+            background_opacity: 0.78,
+            blocked_opacity: 0.75,
             native_subtitle_size: NativeSubtitleSize::Medium,
             follow_native_subtitle_size: true,
             scale_multiplier: 1.0,
@@ -218,7 +294,7 @@ pub enum PoliceCaptionTrigger {
     Always,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoliceLayoutConfig {
     pub display: ChannelDisplayMode,
@@ -238,12 +314,12 @@ pub struct PoliceLayoutConfig {
 impl Default for PoliceLayoutConfig {
     fn default() -> Self {
         Self {
-            display: ChannelDisplayMode::TargetOnly,
+            display: ChannelDisplayMode::On,
             show_caption: true,
             caption_trigger: PoliceCaptionTrigger::Auto,
             caption_bottom_margin_px: 12.0,
-            show_status_card: true,
-            show_major_event_banner: true,
+            show_status_card: false,
+            show_major_event_banner: false,
             keep_intel_until_clear: true,
             anchor: OverlayAnchor::TopLeft,
             fact_expire_sec: 45.0,
@@ -254,15 +330,44 @@ impl Default for PoliceLayoutConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySide {
+    #[default]
+    Right,
+    Left,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryConfig {
+    pub enabled: bool,
+    pub side: HistorySide,
+    pub max_entries: usize,
+    pub save_to_file: bool,
+    pub background_opacity: f32,
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            side: HistorySide::Right,
+            max_entries: 200,
+            save_to_file: false,
+            background_opacity: 0.9,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HotkeysConfig {
     pub panel_vk: u32,
-    pub language_vk: u32,
     pub panel_mods: u8,
-    pub language_mods: u8,
+    pub history_vk: u32,
+    pub history_mods: u8,
     pub toggle_overlay_mods: u8,
-    pub cycle_bilingual_mods: u8,
     pub preview_mods: u8,
     pub probe_dump_mods: u8,
     pub reload_config_mods: u8,
@@ -270,8 +375,6 @@ pub struct HotkeysConfig {
     pub require_alt: bool,
     /// Virtual-Key code to toggle entire overlay (default: PageUp = 0x21).
     pub toggle_overlay_vk: u32,
-    /// Switch NPC, radio and police between target_only and bilingual.
-    pub cycle_bilingual_vk: u32,
     /// Virtual-Key code to toggle visual layout preview (default: End = 0x23).
     pub preview_vk: u32,
     /// Virtual-Key code to trigger a manual probe dump (default: Pause = 0x13).
@@ -284,17 +387,15 @@ impl Default for HotkeysConfig {
     fn default() -> Self {
         Self {
             panel_vk: 0xdc,
-            language_vk: 0xba,
             panel_mods: 0,
-            language_mods: 0,
+            history_vk: 0xc0,
+            history_mods: 0,
             toggle_overlay_mods: 0,
-            cycle_bilingual_mods: 0,
             preview_mods: 0,
             probe_dump_mods: 0,
             reload_config_mods: 0,
             require_alt: false,
             toggle_overlay_vk: 0x21,
-            cycle_bilingual_vk: 0x22,
             preview_vk: 0x23,
             probe_dump_vk: 0x13,
             reload_config_vk: 0,
@@ -311,6 +412,7 @@ pub struct LeonidaConfig {
     pub radio: RadioCaptionConfig,
     pub npc: NpcOverheadConfig,
     pub police: PoliceLayoutConfig,
+    pub history: HistoryConfig,
     pub hotkeys: HotkeysConfig,
 }
 
@@ -344,21 +446,20 @@ impl LeonidaConfig {
                 !keys.contains_key("panel_vk") || cfg.hotkeys.panel_vk != 0,
                 "hotkeys.panel_vk cannot be disabled"
             );
-            for (action, name) in [
-                (Action::Panel, "panel_vk"),
-                (Action::Language, "language_vk"),
-            ] {
-                if !keys.contains_key(name)
-                    && ACTIONS
-                        .into_iter()
-                        .any(|a| a != action && cfg.hotkeys.chord(a) == cfg.hotkeys.chord(action))
-                {
-                    if action == Action::Panel {
-                        cfg.hotkeys.panel_vk = 0;
-                    } else {
-                        cfg.hotkeys.language_vk = 0;
-                    }
-                }
+            if !keys.contains_key("panel_vk")
+                && ACTIONS.into_iter().any(|a| {
+                    a != Action::Panel && cfg.hotkeys.chord(a) == cfg.hotkeys.chord(Action::Panel)
+                })
+            {
+                cfg.hotkeys.panel_vk = 0;
+            }
+            if !keys.contains_key("history_vk")
+                && ACTIONS.into_iter().any(|a| {
+                    a != Action::History
+                        && cfg.hotkeys.chord(a) == cfg.hotkeys.chord(Action::History)
+                })
+            {
+                cfg.hotkeys.history_vk = 0;
             }
         }
         let fields = toml::Table::try_from(&cfg)?;
@@ -379,10 +480,6 @@ impl LeonidaConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.general.language.trim().is_empty(),
-            "general.language cannot be blank"
-        );
         if let Some(dir) = &self.general.db_dir {
             ensure!(
                 !dir.as_os_str().is_empty(),
@@ -398,6 +495,20 @@ impl LeonidaConfig {
         ensure!(
             (0.0..=1.0).contains(&self.render.opacity),
             "render.opacity must be between 0 and 1"
+        );
+        ensure!(
+            self.npc.background_opacity.is_finite()
+                && (0.0..=1.0).contains(&self.npc.background_opacity),
+            "npc.background_opacity must be between 0 and 1"
+        );
+        ensure!(
+            self.npc.blocked_opacity.is_finite() && (0.0..=1.0).contains(&self.npc.blocked_opacity),
+            "npc.blocked_opacity must be between 0 and 1"
+        );
+        ensure!(
+            self.history.background_opacity.is_finite()
+                && (0.0..=1.0).contains(&self.history.background_opacity),
+            "history.background_opacity must be between 0 and 1"
         );
         ensure!(
             self.npc.head_z_offset_m.is_finite(),
@@ -656,15 +767,15 @@ mod tests {
     fn panel_writes_are_atomic_and_preserve_other_settings_and_comments() -> Result<()> {
         let tmp = TestFile::new();
         let source =
-            "[general]\nlanguage = 'en' # keep this\nprobe_mode = true\n[custom]\nfoo = 5\n";
+            "[general]\nenabled = true # keep this\nprobe_mode = true\n[custom]\nfoo = 5\n";
         fs::write(&tmp.0, source)?;
         let mut watcher = ConfigWatcher::new(tmp.0.clone());
         let original = watcher.reload()?;
         let mut next = original.clone();
-        next.general.language = "zh-Hant".into();
+        next.general.enabled = false;
         next.render.outline = false;
         next.render.ui_scale = 1.1;
-        next.hotkeys.language_mods = 3;
+        next.hotkeys.preview_mods = 3;
         watcher.persist(&original, &next)?;
         let disk = fs::read_to_string(&tmp.0)?;
         assert!(disk.contains("# keep this"));
@@ -679,7 +790,7 @@ mod tests {
         fs::write(&tmp.0, source)?;
         assert!(watcher.persist(&next, &original).is_err());
         assert_eq!(fs::read_to_string(&tmp.0)?, source);
-        assert_eq!(watcher.try_poll_reload()?.unwrap().general.language, "en");
+        assert!(watcher.try_poll_reload()?.unwrap().general.enabled);
         Ok(())
     }
 
@@ -744,9 +855,9 @@ mod tests {
             assert_eq!(loaded.is_ok(), allowed, "panel_vk = {vk}");
             if let Ok(mut cfg) = loaded {
                 let mut panel = Settings::default();
-                panel.input(key, &mut cfg, &[]);
+                panel.input(key, &mut cfg);
                 assert!(panel.open);
-                panel.input(key, &mut cfg, &[]);
+                panel.input(key, &mut cfg);
                 assert!(!panel.open && cfg.general.enabled);
             }
         }
@@ -756,11 +867,9 @@ mod tests {
     #[test]
     fn invalid_and_legacy_bindings_are_distinguished() {
         for name in [
-            "language_vk",
             "preview_vk",
             "reload_config_vk",
             "toggle_overlay_vk",
-            "cycle_bilingual_vk",
             "probe_dump_vk",
         ] {
             for vk in [16, 17, 18, 27, 91, 207, 231] {
@@ -779,14 +888,18 @@ mod tests {
     }
 
     #[test]
-    fn default_channels_and_language() {
+    fn default_channels_and_police_tactical_defaults() {
         let cfg = LeonidaConfig::default();
-        assert_eq!(cfg.general.language, "zh-Hans");
-        assert_eq!(cfg.music.display, ChannelDisplayMode::Bilingual);
+        assert_eq!(cfg.render.backend, RenderBackend::Dcomp);
+        assert_eq!(cfg.render.device, RenderDeviceMode::Hardware);
+        assert_eq!(cfg.music.display, ChannelDisplayMode::On);
         assert!(!cfg.music.show_header_card);
-        assert_eq!(cfg.radio.display, ChannelDisplayMode::TargetOnly);
-        assert_eq!(cfg.npc.display, ChannelDisplayMode::TargetOnly);
-        assert_eq!(cfg.police.display, ChannelDisplayMode::TargetOnly);
+        assert_eq!(cfg.radio.display, ChannelDisplayMode::On);
+        assert_eq!(cfg.npc.display, ChannelDisplayMode::On);
+        assert_eq!(cfg.police.display, ChannelDisplayMode::On);
+        assert!(cfg.police.show_caption);
+        assert!(!cfg.police.show_status_card);
+        assert!(!cfg.police.show_major_event_banner);
         assert!(cfg.npc.follow_native_subtitle_size);
     }
 
@@ -810,20 +923,28 @@ mod tests {
     }
 
     #[test]
-    fn older_layouts_keep_user_choices_and_gain_the_independent_dispatch_line() {
+    fn older_layouts_accept_legacy_channel_and_language_keys() {
         let tmp = TestFile::new();
         let legacy = r#"
+            [general]
+            ui_language = "zh-Hans"
+            language = "zh-Hans"
             [radio]
             bottom_margin_px = 130.0
             display = "source_only"
             [npc]
             head_z_offset_m = -0.1
+            display = "bilingual"
+            [music]
+            display = "target_only"
             [police]
-            show_status_card = false
+            show_status_card = true
             anchor = "below_wanted"
             unknown_old_option = false
             [hotkeys]
             toggle_overlay_vk = 0
+            language_vk = 0xBA
+            cycle_bilingual_vk = 0x22
             [extra_section]
             custom = true
         "#;
@@ -832,11 +953,13 @@ mod tests {
         assert_eq!(fs::read_to_string(&tmp.0).unwrap(), legacy);
         let cfg = LeonidaConfig::load_or_default(&tmp.0).unwrap();
         assert_eq!(cfg.radio.bottom_margin_px, 130.0);
-        assert_eq!(cfg.radio.display, ChannelDisplayMode::SourceOnly);
+        assert_eq!(cfg.radio.display, ChannelDisplayMode::On);
+        assert_eq!(cfg.npc.display, ChannelDisplayMode::On);
+        assert_eq!(cfg.music.display, ChannelDisplayMode::On);
         assert_eq!(cfg.npc.head_z_offset_m, -0.1);
         assert_eq!(cfg.hotkeys.toggle_overlay_vk, 0);
         assert_eq!(cfg.police.anchor, OverlayAnchor::BelowWanted);
-        assert!(!cfg.police.show_status_card);
+        assert!(cfg.police.show_status_card);
         assert!(cfg.police.show_caption);
         assert_eq!(cfg.police.caption_trigger, PoliceCaptionTrigger::Auto);
         assert!(cfg.police.keep_intel_until_clear);
@@ -865,10 +988,10 @@ mod tests {
     #[test]
     fn rejects_invalid_settings_without_imposing_screen_or_distance_limits() {
         for invalid in [
-            "[general]\nlanguage = ' '",
             "[general]\ndb_dir = ''",
             "[render]\nopacity = 1.01",
             "[render]\nui_scale = 0",
+            "[render]\ndevice = 'invalid'",
             "[police]\nmajor_event_duration_sec = -1",
             "[npc]\nmax_distance_m = -1",
             "[hotkeys]\npreview_vk = 256",
@@ -882,7 +1005,7 @@ mod tests {
     #[test]
     fn failed_reads_keep_active_settings_and_retry_the_same_timestamp() {
         let tmp = TestFile::new();
-        fs::write(&tmp.0, "[general]\nlanguage = 'zh-Hant'").unwrap();
+        fs::write(&tmp.0, "[general]\nprobe_mode = true").unwrap();
         let mut watcher = ConfigWatcher::new(tmp.0.clone());
         let original = watcher.last_read;
         for bad in [
@@ -908,8 +1031,8 @@ mod tests {
         fs::remove_file(&tmp.0).unwrap();
         assert!(watcher.reload().is_err());
         assert!(watcher.poll_reload().is_none());
-        fs::write(&tmp.0, "[general]\nlanguage = 'zh-Hant'").unwrap();
-        assert_eq!(watcher.reload().unwrap().general.language, "zh-Hant");
+        fs::write(&tmp.0, "[general]\nprobe_mode = true").unwrap();
+        assert!(watcher.reload().unwrap().general.probe_mode);
         assert!(watcher.poll_reload().is_none());
     }
 
@@ -920,15 +1043,13 @@ mod tests {
         fs::write(&tmp.0, EXAMPLE).unwrap();
         let mut watcher = ConfigWatcher::new(tmp.0.clone());
         let mut writer = fs::File::create(&tmp.0).unwrap();
-        writer
-            .write_all(b"[general]\nlanguage = 'zh-Hant'\n")
-            .unwrap();
+        writer.write_all(b"[general]\nprobe_mode = true\n").unwrap();
         assert!(watcher.poll_reload().is_none());
         assert!(watcher.reload().is_err());
         writer.write_all(b"[police]\nshow_caption = false").unwrap();
         drop(writer);
         let cfg = watcher.poll_reload().unwrap();
-        assert_eq!(cfg.general.language, "zh-Hant");
+        assert!(cfg.general.probe_mode);
         assert!(!cfg.police.show_caption);
     }
 
@@ -942,12 +1063,15 @@ mod tests {
     }
 
     #[test]
-    fn render_backend_defaults_and_roundtrips() {
+    fn render_backend_and_device_defaults_roundtrip() {
         assert_eq!(
             LeonidaConfig::default().render.backend,
             RenderBackend::Dcomp
         );
-        assert_eq!(RenderBackend::default(), RenderBackend::Dcomp);
+        assert_eq!(
+            LeonidaConfig::default().render.device,
+            RenderDeviceMode::Hardware
+        );
 
         for (raw, expected) in [
             ("dcomp", RenderBackend::Dcomp),
@@ -962,6 +1086,16 @@ mod tests {
             let serialized = toml::to_string_pretty(&parsed).unwrap();
             let reparsed = LeonidaConfig::parse(&serialized).unwrap();
             assert_eq!(reparsed.render.backend, expected);
+        }
+
+        for (raw, expected) in [
+            ("warp", RenderDeviceMode::Warp),
+            ("hardware", RenderDeviceMode::Hardware),
+        ] {
+            let text = format!("[render]\ndevice = '{raw}'");
+            let parsed = LeonidaConfig::parse(&text).unwrap();
+            assert_eq!(parsed.render.device, expected);
+            assert_eq!(expected.as_str(), raw);
         }
 
         assert!(LeonidaConfig::parse("[render]\nbackend = 'invalid_backend'").is_err());

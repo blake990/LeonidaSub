@@ -8,14 +8,12 @@ fn build_test_npc_index() -> NpcIndex {
             start_sec: 1.0,
             end_sec: 3.0,
             source: "Watch where you're going!".to_string(),
-            translated: "看着点路！".to_string(),
             speaker: Some("Pedestrian".to_string()),
         },
         SubtitleCue {
             start_sec: 4.5,
             end_sec: 7.0,
             source: "Crazy driver!".to_string(),
-            translated: "疯子司机！".to_string(),
             speaker: Some("Pedestrian".to_string()),
         },
     ];
@@ -273,14 +271,17 @@ fn npc_does_not_choose_between_conflicting_active_speakers() {
 
 #[test]
 fn police_fsm_full_chase_escalation_and_instant_wipe() {
-    let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig::default());
+    let mut fsm = PoliceDispatchFsm::new(PoliceLayoutConfig {
+        show_status_card: true,
+        show_major_event_banner: true,
+        ..Default::default()
+    });
 
     // 1. 1-star sight
     fsm.set_wanted_level(1);
     fsm.apply_annotation(
         r#"{"visual":{"state":"confirmed","headline":"Suspect spotted"},"location":"Ocean Drive"}"#,
         Some("Suspect spotted on Ocean Drive!"),
-        Some("在海洋大道发现嫌疑人！"),
         4.0,
     );
     let s1 = fsm.snapshot();
@@ -288,35 +289,36 @@ fn police_fsm_full_chase_escalation_and_instant_wipe() {
     assert_eq!(s1.visual_state, PoliceVisualState::VisualConfirmed);
     assert_eq!(s1.location_text.as_deref(), Some("Ocean Drive"));
 
-    // 2. 2-star multi-report escalation with clothing swatches + deployments (via real effects + legacy format)
+    // 2. 2-star multi-report escalation with clothing swatches + deployments
     fsm.set_wanted_level(2);
     fsm.apply_annotation(
         r#"{
             "effects": [
                 {"target": "clothing", "op": "set", "values": {"parts": {
-                    "top": {"description": "红色夹克", "colorKey": "red"},
-                    "bottom": {"description": "蓝色牛仔", "colorKey": "blue"}
+                    "top": {"description": "Red jacket", "colorKey": "red"},
+                    "bottom": {"description": "Blue jeans", "colorKey": "blue"}
                 }}},
-                {"target": "deployment", "op": "set", "values": {"unit": "SWAT 12", "stage": "en_route", "direction": "北"}}
+                {"target": "deployment", "op": "set", "values": {"unit": "SWAT 12", "stage": "en_route", "direction": "North"}}
             ]
         }"#,
-        None,
         None,
         0.0,
     );
     let s2 = fsm.snapshot();
     assert_eq!(s2.wanted_level, 2);
     assert_eq!(s2.suspects.len(), 1);
-    assert_eq!(s2.suspects[0].clothing.top.as_deref(), Some("红色夹克"));
+    assert_eq!(s2.suspects[0].clothing.top.as_deref(), Some("Red jacket"));
     assert_eq!(s2.suspects[0].clothing.top_color_hex, Some(0xC83A3A));
-    assert_eq!(s2.suspects[0].clothing.bottom.as_deref(), Some("蓝色牛仔"));
+    assert_eq!(
+        s2.suspects[0].clothing.bottom.as_deref(),
+        Some("Blue jeans")
+    );
     assert_eq!(s2.suspects[0].clothing.bottom_color_hex, Some(0x3B6EA5));
     assert_eq!(s2.deployments.len(), 1);
 
     // 3. Visual lost
     fsm.apply_annotation(
         r#"{"visual":{"state":"lost","headline":"Visual lost"}}"#,
-        None,
         None,
         0.0,
     );
@@ -326,7 +328,6 @@ fn police_fsm_full_chase_escalation_and_instant_wipe() {
     // 4. Major event
     fsm.apply_annotation(
         r#"{"major_event":{"title":"ROADBLOCK AHEAD","detail":"Units setting up perimeter"}}"#,
-        None,
         None,
         0.0,
     );

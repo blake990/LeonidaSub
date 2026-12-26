@@ -7,7 +7,7 @@ use crate::overhead::OverheadAnimator;
 use crate::police::PoliceView;
 use crate::text::TextEngine;
 use anyhow::{Context, Result};
-use leonida_core::config::{ChannelDisplayMode, LeonidaConfig};
+use leonida_core::config::{ChannelDisplayMode, LeonidaConfig, RenderDeviceMode};
 use leonida_core::snapshot::HudSnapshot;
 use windows::core::Interface;
 use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
@@ -72,6 +72,7 @@ pub struct LayeredRenderer {
     os_sdr_white_nits: f32,
     width: u32,
     height: u32,
+    last_frame_hash: Option<u64>,
 }
 
 impl LayeredRenderer {
@@ -84,37 +85,38 @@ impl LayeredRenderer {
         let os_sdr_white_nits = DEFAULT_SDR_WHITE_NITS;
 
         let d3d_device = unsafe {
-            let selected = crate::dcomp::select_adapter_for_rect(rect)
-                .and_then(|a| a.cast::<IDXGIAdapter>().ok());
             let mut device: Option<ID3D11Device> = None;
-            let mut created = if let Some(adapter) = selected.as_ref() {
-                D3D11CreateDevice(
-                    adapter,
-                    D3D_DRIVER_TYPE_UNKNOWN,
-                    None,
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                )
-            } else {
-                Err(windows::core::Error::empty())
-            };
-            if created.is_err() {
-                device = None;
-                created = D3D11CreateDevice(
-                    None,
-                    D3D_DRIVER_TYPE_HARDWARE,
-                    None,
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                    None,
-                    D3D11_SDK_VERSION,
-                    Some(&mut device),
-                    None,
-                    None,
-                );
+            let mut created: windows::core::Result<()> = Err(windows::core::Error::empty());
+            if cfg.render.device == RenderDeviceMode::Hardware {
+                let selected = crate::dcomp::select_adapter_for_rect(rect)
+                    .and_then(|a| a.cast::<IDXGIAdapter>().ok());
+                if let Some(adapter) = selected.as_ref() {
+                    created = D3D11CreateDevice(
+                        adapter,
+                        D3D_DRIVER_TYPE_UNKNOWN,
+                        None,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        None,
+                    );
+                }
+                if created.is_err() {
+                    device = None;
+                    created = D3D11CreateDevice(
+                        None,
+                        D3D_DRIVER_TYPE_HARDWARE,
+                        None,
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        None,
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        None,
+                    );
+                }
             }
             if created.is_err() {
                 device = None;
@@ -164,6 +166,7 @@ impl LayeredRenderer {
             os_sdr_white_nits,
             width,
             height,
+            last_frame_hash: None,
         })
     }
 
@@ -245,7 +248,12 @@ impl LayeredRenderer {
         }
         self.width = width;
         self.height = height;
+        self.last_frame_hash = None;
         Ok(())
+    }
+
+    pub fn invalidate(&mut self) {
+        self.last_frame_hash = None;
     }
 
     pub fn render_frame(
@@ -261,6 +269,31 @@ impl LayeredRenderer {
         let height = (rect.bottom - rect.top).max(1) as u32;
         if width != self.width || height != self.height {
             self.resize(width, height)?;
+        }
+
+        let frame_hash = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            (rect.left, rect.top, self.width, self.height).hash(&mut h);
+            crate::util::compute_hud_content_hash(snapshot, cfg).hash(&mut h);
+            snapshot.visible.hash(&mut h);
+            snapshot.lyrics.visible.hash(&mut h);
+            snapshot.lyrics.active_index.hash(&mut h);
+            snapshot.lyrics.alpha.to_bits().hash(&mut h);
+            snapshot.overhead_captions.len().hash(&mut h);
+            for cap in &snapshot.overhead_captions {
+                cap.entity_id.hash(&mut h);
+                ((cap.screen_x * 1000.0) as i32).hash(&mut h);
+                ((cap.screen_y * 1000.0) as i32).hash(&mut h);
+                ((cap.alpha * 100.0) as i32).hash(&mut h);
+                cap.source.hash(&mut h);
+            }
+            self.overhead_anim.is_animating().hash(&mut h);
+            h.finish()
+        };
+        if self.last_frame_hash == Some(frame_hash) && !self.overhead_anim.is_animating() {
+            return Ok(false);
         }
 
         self.text_engine.outline = cfg.render.outline;
@@ -281,7 +314,7 @@ impl LayeredRenderer {
             }));
 
             let draw_result = (|| -> Result<()> {
-                if snapshot.settings.is_some() {
+                if snapshot.settings.is_some() || snapshot.history.is_some() {
                     crate::dcomp::draw_lyrics_inline(
                         &self.d2d_ctx,
                         &self.text_engine,
@@ -395,6 +428,7 @@ impl LayeredRenderer {
             )
             .context("UpdateLayeredWindow failed")?;
         }
+        self.last_frame_hash = Some(frame_hash);
 
         Ok(true)
     }

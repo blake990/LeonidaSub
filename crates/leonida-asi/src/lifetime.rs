@@ -1,8 +1,8 @@
 //! ViceHook discards suspended fibers without unwinding script stacks.
 
 use crate::{
-    emergency_hide_overlay_hwnd, release_process_singleton, Session, OVERLAY_HWND_RAW,
-    SHUTDOWN_FLAG,
+    clear_overlay_handles, emergency_hide_overlay_hwnd, release_process_singleton,
+    signal_overlay_paused, Session, OVERLAY_HWND_RAW, SHUTDOWN_FLAG,
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
@@ -35,22 +35,24 @@ pub(super) fn retain_module() -> Result<HMODULE> {
 }
 
 unsafe extern "system" fn on_fiber_deleted(data: *const c_void) {
-    OVERLAY_HWND_RAW.store(0, Ordering::Release);
-    let mut session = Box::from_raw(data.cast_mut().cast::<Session>());
-    if SHUTDOWN_FLAG.load(Ordering::Acquire) {
-        if let Some(ref watch) = session.pause_watch {
-            watch.cancel_for_dll_unload();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        clear_overlay_handles();
+        let mut session = Box::from_raw(data.cast_mut().cast::<Session>());
+        if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+            if let Some(ref mut watch) = session.pause_watch {
+                watch.cancel_for_dll_unload();
+            }
+            if let Some(mut overlay) = session.overlay.take() {
+                overlay.detach_for_dll_unload();
+            }
+            std::mem::forget(session);
+        } else {
+            PURGED.store(true, Ordering::Release);
+            crate::input::detach();
+            drop(session);
         }
-        if let Some(mut overlay) = session.overlay.take() {
-            overlay.detach_for_dll_unload();
-        }
-        std::mem::forget(session);
-    } else {
-        PURGED.store(true, Ordering::Release);
-        crate::input::detach();
-        drop(session);
-    }
-    release_process_singleton();
+        release_process_singleton();
+    }));
 }
 
 pub(super) fn attach(session: Box<Session>) -> Result<*mut Session> {
@@ -87,19 +89,23 @@ const REFRESH: Duration = Duration::from_millis(90);
 pub(super) struct PauseWatch {
     timer: PTP_TIMER,
     module: HMODULE,
+    unloaded: bool,
 }
 
 unsafe extern "system" fn on_timeout(_: PTP_CALLBACK_INSTANCE, _: *mut c_void, _: PTP_TIMER) {
-    if SHUTDOWN_FLAG.load(Ordering::Acquire) {
-        return;
-    }
-    if LAST_PULSE
-        .lock()
-        .is_some_and(|t| t.elapsed() >= STALL - REFRESH)
-    {
-        crate::HIDE_ON_INTERRUPT.store(true, Ordering::Release);
-        emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if SHUTDOWN_FLAG.load(Ordering::Acquire) {
+            return;
+        }
+        if LAST_PULSE
+            .lock()
+            .is_some_and(|t| t.elapsed() >= STALL - REFRESH)
+        {
+            crate::HIDE_ON_INTERRUPT.store(true, Ordering::Release);
+            signal_overlay_paused();
+            emergency_hide_overlay_hwnd(OVERLAY_HWND_RAW.load(Ordering::Acquire));
+        }
+    }));
 }
 
 impl PauseWatch {
@@ -107,7 +113,11 @@ impl PauseWatch {
         let module = retain_module()?;
         let timer = unsafe { CreateThreadpoolTimer(Some(on_timeout), None, None) };
         match timer {
-            Ok(timer) => Ok(Self { timer, module }),
+            Ok(timer) => Ok(Self {
+                timer,
+                module,
+                unloaded: false,
+            }),
             Err(e) => {
                 unsafe {
                     let _ = FreeLibrary(module);
@@ -117,7 +127,8 @@ impl PauseWatch {
         }
     }
 
-    pub(super) fn cancel_for_dll_unload(&self) {
+    pub(super) fn cancel_for_dll_unload(&mut self) {
+        self.unloaded = true;
         unsafe {
             SetThreadpoolTimer(self.timer, None, 0, 0);
         }
@@ -145,9 +156,11 @@ impl Drop for PauseWatch {
         // DeleteFiber runs outside the loader lock, before ViceHook releases its reference.
         unsafe {
             SetThreadpoolTimer(self.timer, None, 0, 0);
-            WaitForThreadpoolTimerCallbacks(self.timer, true);
-            CloseThreadpoolTimer(self.timer);
-            let _ = FreeLibrary(self.module);
+            if !self.unloaded {
+                WaitForThreadpoolTimerCallbacks(self.timer, true);
+                CloseThreadpoolTimer(self.timer);
+                let _ = FreeLibrary(self.module);
+            }
         }
     }
 }

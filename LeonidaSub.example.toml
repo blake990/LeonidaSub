@@ -1,16 +1,12 @@
 # LeonidaSub.toml belongs next to LeonidaSub.asi. Save changes to apply them in game.
-# Each channel supports "off", "target_only", "source_only" and "bilingual".
-# Pixel measurements use a 1920 × 1080 reference.
+# Each channel supports "on" or "off".
+# Pixel measurements use a 1920 x 1080 reference.
 
 [general]
 enabled = true
-# Interface only. "auto" follows Windows. Also accepts "en" and "zh-Hans".
-ui_language = "auto"
-# Matches subtitles.<language>.sqlite. Channels missing this language use a fallback.
-language = "zh-Hans"
 
 # Optional folder containing music/, radio/, npc/ and police/. Use an absolute path.
-# Without db_dir, look for a readable subtitle database in this order.
+# Without db_dir, look for a readable subtitle database in this order:
 # LeonidaSub/db, db, ../LeonidaSub/db, ../../tools/GameSubOverlay/db/GameSub
 # db_dir = "C:/Games/GTA6PC/mods/LeonidaSub/db"
 
@@ -22,26 +18,29 @@ hide_when_unfocused = true
 # Overlay backend: "dcomp" (default), "single_swapchain" (no DComp sub-surfaces),
 # or "layered" (classic UpdateLayeredWindow, bypasses DirectComposition/MPO).
 backend = "dcomp"
+# Graphics device: "hardware" (default display-matched GPU adapter, keeps game FPS high;
+# falls back to WARP automatically if unavailable) or "warp" (CPU software rasterizer).
+device = "hardware"
 outline = true
 # HDR paper white follows Windows. For a fixed level use { mode = "fixed_nits", nits = 500.0 }.
-# The renderer uses 80–1000 nits on HDR displays. SDR output is unaffected.
+# The renderer uses 80-1000 nits on HDR displays. SDR output is unaffected.
 hdr_white_level = { mode = "auto" }
-ui_scale = 1.0  # Rendered range 0.5–2.5
-opacity = 1.0   # 0.0–1.0
+ui_scale = 1.0  # Rendered range 0.5-2.5
+opacity = 1.0   # 0.0-1.0
 
 # Reload the plugin after changing fonts. Insert reloads all ViceHook plugins by default.
 # NPC, car radio and police captions use the selected .ttf/.otf or installed font family.
 # native_font_path = "C:/Windows/Fonts/segoeui.ttf"
 # native_font_family = "Segoe UI"
-# The police panel and CJK lyrics use the UI family.
-# ui_font_family = "Microsoft YaHei UI"
+# Optional font override for the settings panel and lyrics.
+# ui_font_family = "Segoe UI"
 
 # Overlay frame rate cap in Hz. 0 follows the display refresh rate.
-# Manual range: 30–240 Hz for DirectComposition, 30–60 Hz for layered windows.
+# Manual range: 30-240 Hz for DirectComposition, 30-60 Hz for layered windows.
 max_fps = 0
 
 [music]
-display = "bilingual"
+display = "on"
 max_visible_lines = 5  # Includes the current lyric
 right_margin_px = 36.0
 width_px = 440.0
@@ -49,12 +48,19 @@ show_header_card = false  # Show song and artist above the lyrics
 
 [radio]
 # Car radio captions sit above the game's dialogue.
-display = "target_only"
-bottom_margin_px = 142.0  # Rendered range 142–238
+display = "on"
+bottom_margin_px = 142.0  # Rendered range 142-238
 max_width_px = 920.0      # Shared by car and police radio
 
 [npc]
-display = "target_only"
+display = "on"
+# Overhead style: "offset_callout" (default), "mist", "pill", "light_bubble",
+# "accent_tag", "bottom_strip", "native_bar", or "warm_sand".
+style = "offset_callout"
+# Backdrop darkness (0.0 = floating text only, 1.0 = solid backdrop).
+background_opacity = 0.78
+# Visibility when your character blocks a speaker (0.0 = hide, 1.0 = never fade).
+blocked_opacity = 0.75
 # Choose "small", "medium" or "large" to match your game settings manually.
 # Both radio channels use this preset. The switch below applies it to NPCs too.
 native_subtitle_size = "medium"
@@ -70,8 +76,8 @@ fade_out_ms = 280
 head_z_offset_m = 0.34
 
 [police]
-# "off" disables all three elements. Each can also be switched off individually.
-display = "target_only"
+# "off" disables all police elements. Each can also be switched off individually.
+display = "on"
 # Police captions sit below the game's dialogue.
 show_caption = true
 # "auto" shows recognized calls while wanted. At zero stars it needs an active
@@ -79,12 +85,11 @@ show_caption = true
 # "wanted_only" requires stars. "always" includes background calls.
 # This key overrides the older show_ambient_captions flag.
 caption_trigger = "auto"
-caption_bottom_margin_px = 12.0  # Rendered range 7–32
-# The panel appears only for extra dispatch information. The game shows wanted stars.
-show_status_card = true
-show_major_event_banner = true
+caption_bottom_margin_px = 12.0  # Rendered range 7-32
+# Optional tactical board and event banner (disabled by default).
+show_status_card = false
+show_major_event_banner = false
 # Keep the latest reports until updated, withdrawn or the pursuit ends.
-# 保留最近通报，直到情报更新、撤回或本轮追捕结束。设为 false 恢复定时清除。
 keep_intel_until_clear = true
 # "top_left", "top_right", "bottom_left", "bottom_right", "above_minimap" or "below_wanted"
 anchor = "top_left"
@@ -93,6 +98,18 @@ status_idle_timeout_sec = 30.0
 major_event_duration_sec = 6.5
 deployment_duration_sec = 20.0
 
+[history]
+# Live Ambient Dialogue History ("Brief Glass") side panel.
+enabled = true
+# Dock side inside the centered 16:9 HUD frame: "right" or "left".
+side = "right"
+# Maximum dialogue lines kept in session memory (clamped to 20-1000).
+max_entries = 200
+# Append finalized dialogue lines to LeonidaSub.dialogue.txt next to LeonidaSub.asi.
+save_to_file = false
+# Plum glass frame opacity multiplier (0.0-1.0).
+background_opacity = 0.9
+
 [hotkeys]
 # Windows virtual-key codes. Use 0 to disable a shortcut except the panel.
 # Modifiers must match exactly. Add 1 for Ctrl, 2 for Shift, 4 for Alt.
@@ -100,13 +117,10 @@ deployment_duration_sec = 20.0
 require_alt = false
 panel_vk = 0xDC            # Backslash opens settings. End changes pages.
 panel_mods = 0
-language_vk = 0xBA         # Semicolon cycles installed subtitle languages
-language_mods = 0
-toggle_overlay_vk = 0x21   # PageUp
+history_vk = 0xC0          # Backtick (`) opens Ambient Dialogue History.
+history_mods = 0
+toggle_overlay_vk = 0x21   # PageUp toggles subtitles
 toggle_overlay_mods = 0
-# PageDown switches NPC, radio and police between target_only and bilingual.
-cycle_bilingual_vk = 0x22
-cycle_bilingual_mods = 0
 preview_vk = 0x23          # End toggles the sample overlay
 preview_mods = 0
 probe_dump_vk = 0x13       # Pause writes diagnostics during live play

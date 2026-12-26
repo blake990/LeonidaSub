@@ -98,7 +98,7 @@ pub fn cmd_fetch(
     }
     drop(data);
     println!("[verify]");
-    let db = SubtitleDatabase::open(dst_dir, "zh-Hans")?;
+    let db = SubtitleDatabase::open(dst_dir)?;
     verify_channels(&db.stats, include_police)?;
     download::finish(&manifest, include_police);
     println!(

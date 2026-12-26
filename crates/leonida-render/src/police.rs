@@ -110,11 +110,7 @@ impl<'a> PoliceView<'a> {
                 0.0
             }
         };
-        let caption = select_caption_lines(
-            &state.caption_source,
-            &state.caption_translated,
-            cfg.display,
-        );
+        let caption = select_caption_lines(&state.caption_source, cfg.display);
         Self {
             state,
             anchor: cfg.anchor,
@@ -154,10 +150,9 @@ impl<'a> PoliceView<'a> {
         )
     }
 
+    /// Continuous 15 Hz pulse is disabled so idle HUD frames never redraw.
     pub(crate) fn pulsing(&self) -> bool {
-        self.card_alpha > 0.0
-            && !self.times.historical
-            && self.state.visual_state == PoliceVisualState::VisualLost
+        false
     }
 }
 
@@ -482,7 +477,7 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
         let headline = if state.has_sighting() {
             status_headline(state)
         } else {
-            "上次通报"
+            "Last report"
         };
         let title = fonts.label(headline, &fonts.heading, available - age_w)?;
         if compact {
@@ -552,7 +547,7 @@ fn status_panel(view: &PoliceView, fonts: &Fonts, width: f32, elapsed: f32) -> R
                 panel.height += 7.0;
             }
             let single =
-                state.suspects.len() == 1 && suspect.label == "嫌疑人" && !count.is_empty();
+                state.suspects.len() == 1 && suspect.label == "Suspect" && !count.is_empty();
             let label = if single { count } else { &suspect.label };
             let title = join_fields([Some(label), Some(&suspect.appearance)]);
             let total = (!single && i == 0 && !count.is_empty()).then_some((count, SUBTLE));
@@ -742,17 +737,17 @@ fn status_headline(state: &PoliceHudState) -> &str {
         return state.visual_headline.trim();
     }
     match state.visual_state {
-        PoliceVisualState::VisualConfirmed => "确认目击",
-        PoliceVisualState::VisualLost => "失去目视",
+        PoliceVisualState::VisualConfirmed => "Visual confirmed",
+        PoliceVisualState::VisualLost => "Visual lost",
         PoliceVisualState::Searching | PoliceVisualState::None => "",
     }
 }
 
 fn age_text(seconds: u32) -> String {
     match seconds {
-        0 => "刚刚".to_owned(),
-        1..=59 => format!("{seconds} 秒前"),
-        _ => format!("{} 分钟前", seconds / 60),
+        0 => "Just now".to_owned(),
+        1..=59 => format!("{seconds}s ago"),
+        _ => format!("{}m ago", seconds / 60),
     }
 }
 
@@ -774,7 +769,7 @@ mod tests {
 
     #[test]
     fn dispatch_rows_break_between_fields_without_adding_lines() -> Result<()> {
-        for family in [None, Some("Segoe UI"), Some("Microsoft YaHei UI")] {
+        for family in [None, Some("Segoe UI"), Some("Bahnschrift")] {
             check_report_wrapping(family)?;
         }
         Ok(())
@@ -800,7 +795,7 @@ mod tests {
                 .collect())
         };
         for (left, right) in [
-            ("驾车 · 灰色 · 2000年代", "轿车 · 冒险家猛牛"),
+            ("Driving · Gray · 2000s", "Sedan · Bravado Buffalo"),
             (
                 "Driving · Silver gray · 2000s",
                 "Four-door sedan · Hurricane GT 350",
@@ -830,7 +825,7 @@ mod tests {
                 "Airport Highway northbound near exit 101 on route 2026",
                 171.,
             ),
-            ("第一行\n第二行 · 第三段", 160.),
+            ("Line one\nLine two · Part three", 160.),
             (
                 "Northbound near exit 101 · Silver gray · Four-door sedan · Hurricane GT 350",
                 88.,
@@ -849,7 +844,10 @@ mod tests {
 
     #[test]
     fn only_dispatch_facts_surface_without_a_wanted_mirror() {
-        let cfg = PoliceLayoutConfig::default();
+        let cfg = PoliceLayoutConfig {
+            show_status_card: true,
+            ..Default::default()
+        };
         let mut state = PoliceHudState {
             visible: true,
             wanted_level: 3,
@@ -861,35 +859,38 @@ mod tests {
         assert!(!PoliceView::new(&state, &cfg, 1.0).visible());
         let status_age = |s: &PoliceHudState| ReportTimes::new(s, &cfg).header.map(age_text);
         assert_eq!(status_age(&state), None);
-        state.suspects_count_label = Some("2 名嫌疑人".into());
+        state.suspects_count_label = Some("2 suspects".into());
         assert!(PoliceView::new(&state, &cfg, 1.0).visible());
         assert_eq!(status_headline(&state), "");
         state.visual_state = PoliceVisualState::VisualConfirmed;
-        assert_eq!(status_age(&state).as_deref(), Some("刚刚"));
+        assert_eq!(status_age(&state).as_deref(), Some("Just now"));
         state.visual_age_sec = 2.5;
-        assert_eq!(status_age(&state).as_deref(), Some("2 秒前"));
+        assert_eq!(status_age(&state).as_deref(), Some("2s ago"));
         state.visual_age_sec = 62.0;
-        assert_eq!(status_age(&state).as_deref(), Some("1 分钟前"));
+        assert_eq!(status_age(&state).as_deref(), Some("1m ago"));
     }
 
     #[test]
     fn old_reports_keep_their_context_without_looping_the_loss_beacon() {
-        let cfg = PoliceLayoutConfig::default();
+        let cfg = PoliceLayoutConfig {
+            show_status_card: true,
+            ..Default::default()
+        };
         let mut state = PoliceHudState {
             visible: true,
             card_alpha: 1.0,
             visual_state: PoliceVisualState::VisualLost,
-            location_text: Some("海洋大道".into()),
-            mobility_text: Some("银色双门跑车".into()),
-            tracker_text: Some("追踪信号中断".into()),
+            location_text: Some("Ocean Drive".into()),
+            mobility_text: Some("Silver coupe".into()),
+            tracker_text: Some("Tracker lost".into()),
             ..Default::default()
         };
-        assert!(PoliceView::new(&state, &cfg, 1.0).pulsing());
+        assert!(!PoliceView::new(&state, &cfg, 1.0).pulsing());
         state.visual_age_sec = 31.0;
         state.report_age_sec = 31.0;
         assert!(!PoliceView::new(&state, &cfg, 1.0).pulsing());
         state.report_age_sec = 0.0;
-        state.suspects_count_label = Some("一名嫌疑人".into());
+        state.suspects_count_label = Some("1 suspect".into());
         assert!(!PoliceView::new(&state, &cfg, 1.0).pulsing());
         state.visual_age_sec = 47.0;
         state.location_age_sec = 47.0;
@@ -912,12 +913,12 @@ mod tests {
     }
 
     #[test]
-    fn captions_survive_missing_translations_and_disabled_cards() {
+    fn captions_work_with_disabled_cards_and_respect_channel_switch() {
         let mut cfg = PoliceLayoutConfig {
             show_status_card: false,
             ..Default::default()
         };
-        let mut state = PoliceHudState {
+        let state = PoliceHudState {
             visible: true,
             wanted_level: 1,
             card_alpha: 1.0,
@@ -931,20 +932,6 @@ mod tests {
         assert!(view.visible());
         assert!(!view.pulsing());
         assert_eq!(view.caption, ("All units", None));
-        cfg.display = ChannelDisplayMode::Bilingual;
-        state.caption_translated = "各单位注意".into();
-        assert_eq!(
-            PoliceView::new(&state, &cfg, 1.0).caption,
-            ("各单位注意", Some("All units"))
-        );
-        state.caption_source.clear();
-        cfg.display = ChannelDisplayMode::SourceOnly;
-        assert_eq!(
-            PoliceView::new(&state, &cfg, 1.0).caption,
-            ("各单位注意", None)
-        );
-        cfg.show_status_card = true;
-        assert!(PoliceView::new(&state, &cfg, 1.0).pulsing());
         cfg.display = ChannelDisplayMode::Off;
         let hidden = PoliceView::new(&state, &cfg, 1.0);
         assert!(!hidden.visible());
@@ -954,13 +941,13 @@ mod tests {
     #[test]
     fn outfits_and_headgear_do_not_require_separate_top_or_bottom() {
         let clothing = ClothingSnapshot {
-            full_body: Some("连体衣".into()),
-            headgear: Some("棒球帽".into()),
+            full_body: Some("Jumpsuit".into()),
+            headgear: Some("Baseball cap".into()),
             ..Default::default()
         };
         assert_eq!(
             clothing_items(&clothing).collect::<Vec<_>>(),
-            [("连体衣", None), ("棒球帽", None)]
+            [("Jumpsuit", None), ("Baseball cap", None)]
         );
         let colored = ClothingSnapshot {
             top_color_hex: Some(0x123456),

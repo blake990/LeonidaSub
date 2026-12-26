@@ -471,8 +471,10 @@ name = "leonida-vicehook"
 version = "0.2.9"
 dependencies = [
  "anyhow",
+ "cc",
  "leonida-core",
  "once_cell",
+ "parking_lot",
  "thiserror",
  "windows",
 ]

@@ -39,8 +39,12 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 pub fn digest(path: &Path) -> Result<String> {
-    let mut f = File::open(path)
-        .with_context(|| format!("无法读取 {}，请关闭游戏和更新器后重试", path.display()))?;
+    let mut f = File::open(path).with_context(|| {
+        format!(
+            "Cannot read {}. Close the game and updater, then retry",
+            path.display()
+        )
+    })?;
     let mut h = Sha256::new();
     let mut buffer = [0u8; 32768];
     loop {
@@ -72,7 +76,7 @@ pub fn exists(path: &Path, directory: bool) -> Result<bool> {
                     } else {
                         meta.is_file()
                     },
-                "路径冲突或为链接，请移走后重试：{}",
+                "Path conflict or link detected; move it aside and retry: {}",
                 path.display()
             );
             Ok(true)
@@ -111,7 +115,7 @@ pub fn lock(mods: &Path) -> Result<Lock> {
     Ok(Lock {
         _file: options
             .open(&path)
-            .context("请关闭其他安装器或更新器，并确认插件目录可写")?,
+            .context("Close other installers or updaters and verify the mods folder is writable")?,
         #[cfg(not(windows))]
         path,
     })
@@ -127,15 +131,22 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn read(dir: &Path) -> Result<Self> {
-        ensure!(exists(dir, true)?, "插件目录不存在：{}", dir.display());
+        ensure!(
+            exists(dir, true)?,
+            "Mods folder does not exist: {}",
+            dir.display()
+        );
         exists(&dir.join("LeonidaSub"), true)?;
         let path = dir.join(RECEIPT);
         let (recorded, version) = if exists(&path, false)? {
             let value: Value = serde_json::from_slice(&fs::read(&path)?).with_context(|| {
-                format!("请将损坏的安装记录 {} 移出插件目录后重试", path.display())
+                format!(
+                    "Move the corrupted install receipt {} out of the mods folder and retry",
+                    path.display()
+                )
             })?;
             let files: Files = serde_json::from_value(value["sha256"].clone()).context(
-                "安装记录缺少文件校验值，请将 LeonidaSub.install.json 移出插件目录后重试",
+                "Install receipt is missing file checksums; move LeonidaSub.install.json out of the mods folder and retry",
             )?;
             ensure!(
                 value["product"] == "LeonidaSub"
@@ -146,7 +157,7 @@ impl Snapshot {
                         .all(|(name, h)| FILES.lines().any(|item| item == name)
                             && h.len() == 64
                             && h.bytes().all(|b| b.is_ascii_hexdigit())),
-                "无法识别 {}，请使用原安装程序或先将该文件移出插件目录",
+                "Unrecognized install receipt {}; use the original installer or move the file aside",
                 path.display()
             );
             (
@@ -154,7 +165,9 @@ impl Snapshot {
                 Some(
                     value["version"]
                         .as_str()
-                        .context("安装记录缺少版本，请检查 LeonidaSub.install.json")?
+                        .context(
+                            "Install receipt is missing a version; check LeonidaSub.install.json",
+                        )?
                         .to_owned(),
                 ),
             )
@@ -194,7 +207,7 @@ impl Snapshot {
     pub fn recheck(&self, dir: &Path) -> Result<()> {
         ensure!(
             *self == Self::read(dir)?,
-            "程序文件在操作期间发生变化，请重新运行安装程序"
+            "Program files changed during the operation; re-run Setup"
         );
         Ok(())
     }

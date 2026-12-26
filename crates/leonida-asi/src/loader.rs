@@ -17,11 +17,10 @@ use windows::Win32::System::Threading::{
 struct Source {
     asi_dir: PathBuf,
     explicit_dir: Option<PathBuf>,
-    language: String,
 }
 
 impl Source {
-    fn open(&self, replacing: bool) -> Result<SubtitleDatabase> {
+    fn open(&self) -> Result<SubtitleDatabase> {
         let dir = self
             .explicit_dir
             .clone()
@@ -32,14 +31,7 @@ impl Source {
             .ok_or_else(|| {
                 anyhow::anyhow!("no subtitle directory found (configure general.db_dir)")
             })?;
-        if replacing
-            && !leonida_db::discover_languages(&dir)
-                .iter()
-                .any(|language| language.eq_ignore_ascii_case(&self.language))
-        {
-            bail!("requested language not available in this pack");
-        }
-        let db = SubtitleDatabase::open(&dir, &self.language)?;
+        let db = SubtitleDatabase::open(&dir)?;
         let stats = &db.stats;
         if stats.music_cues == 0
             && stats.radio_cues == 0
@@ -86,11 +78,11 @@ struct Pending {
 }
 
 impl Pending {
-    fn start(source: &Source, replacing: bool) -> Result<Self> {
+    fn start(source: &Source) -> Result<Self> {
         let (send, result) = mpsc::sync_channel(1);
         let work = source.clone();
         submit(move || {
-            let _ = send.send(work.open(replacing));
+            let _ = send.send(work.open());
         })?;
         Ok(Self {
             source: source.clone(),
@@ -111,16 +103,13 @@ impl Loader {
         self.wanted = Some(Source {
             asi_dir: asi_dir.to_path_buf(),
             explicit_dir: cfg.general.db_dir.clone(),
-            language: cfg.general.language.clone(),
         });
     }
 
     fn accept(&mut self, db: SubtitleDatabase, log: &mut ProbeLogger) {
         let s = &db.stats;
         log.line(&format!(
-            "DB Ready: lang={} avail={:?} music={}/{} radio={}/{} npc={}/{} police={}/{} ({}ms)",
-            s.active_language,
-            s.available_languages,
+            "DB Ready: music={}/{} radio={}/{} npc={}/{} police={}/{} ({}ms)",
             s.music_tracks,
             s.music_cues,
             s.radio_tracks,
@@ -131,12 +120,6 @@ impl Loader {
             s.police_tracks,
             s.load_ms
         ));
-        if s.channel_languages
-            .values()
-            .any(|l| l != &s.active_language)
-        {
-            log.line(&format!("DB Languages: {:?}", s.channel_languages));
-        }
         if let Some(retired) = self.active.replace(db) {
             let _ = submit(move || drop(retired));
         }
@@ -165,8 +148,8 @@ impl Loader {
             }
         }
         if let Some(source) = self.wanted.as_ref() {
-            log.line(&format!("DB: loading subtitles ({})", source.language));
-            match Pending::start(source, self.active.is_some()) {
+            log.line("DB: loading subtitles (English)");
+            match Pending::start(source) {
                 Ok(work) => self.pending = Some(work),
                 Err(e) => {
                     self.wanted = None;

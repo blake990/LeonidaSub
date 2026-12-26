@@ -69,16 +69,16 @@ fn regular(path: &Path, directory: bool) -> bool {
 pub fn validate(mods: &Path) -> Result<()> {
     ensure!(
         regular(mods, true),
-        "无效的插件目录或目录链接：{}",
+        "Invalid mods folder or link: {}",
         mods.display()
     );
     let hook = mods.join(HOOK);
-    ensure!(regular(&hook, false), "找不到有效的 {}", hook.display());
-    let bytes = fs::read(&hook).with_context(|| format!("无法读取 {}", hook.display()))?;
-    let pe = PeFile64::parse(&*bytes).context("ViceHook.dll 不是有效的 64 位 PE 文件")?;
+    ensure!(regular(&hook, false), "Valid {} not found", hook.display());
+    let bytes = fs::read(&hook).with_context(|| format!("Cannot read {}", hook.display()))?;
+    let pe = PeFile64::parse(&*bytes).context("ViceHook.dll is not a valid 64-bit PE file")?;
     ensure!(
         pe.architecture() == Architecture::X86_64 && pe.kind() == ObjectKind::Dynamic,
-        "需要 Windows x64 版 ViceHook.dll"
+        "Windows x64 ViceHook.dll is required"
     );
     let mut missing = REQUIRED.to_vec();
     for export in pe.exports()? {
@@ -88,7 +88,7 @@ pub fn validate(mods: &Path) -> Result<()> {
     }
     ensure!(
         missing.is_empty(),
-        "ViceHook.dll 缺少接口 {}",
+        "ViceHook.dll is missing exports: {}",
         missing.join(", ")
     );
     Ok(())
@@ -121,10 +121,7 @@ fn associated_game(mods: &Path) -> Option<PathBuf> {
 fn backup(path: &Path) -> bool {
     path.iter().any(|part| {
         let name = part.to_string_lossy().to_ascii_lowercase();
-        name.contains("backup")
-            || name.contains("备份")
-            || name.ends_with(".bak")
-            || name == "$recycle.bin"
+        name.contains("backup") || name.ends_with(".bak") || name == "$recycle.bin"
     })
 }
 
@@ -156,7 +153,6 @@ impl Search {
             if ![
                 "gta",
                 "grand theft auto",
-                "侠盗",
                 "larp",
                 "vodka",
                 "victory",
@@ -246,8 +242,6 @@ impl Search {
                 "Game",
                 "Games",
                 "XboxGames",
-                "游戏",
-                "游戏库",
                 "SteamLibrary/steamapps/common",
             ] {
                 self.children(&drive.join(dir));
@@ -260,7 +254,7 @@ impl Search {
         let mut invalid = None;
         for mods in self.mods.into_values() {
             if let Err(err) = validate(&mods) {
-                invalid = Some(err.context(format!("无法使用 {}", mods.display())));
+                invalid = Some(err.context(format!("Cannot use {}", mods.display())));
                 continue;
             }
             let game = associated_game(&mods).or_else(|| {
@@ -276,7 +270,7 @@ impl Search {
             }
             ensure!(
                 !explicit,
-                "该目录内没有 ViceHook.dll，请选择已安装 ViceHook 的插件目录"
+                "No ViceHook.dll found in that folder; choose a mods folder with ViceHook installed"
             );
         }
         Ok(targets)
@@ -303,7 +297,7 @@ pub fn discover(explicit: Option<&Path>) -> Result<Vec<Installation>> {
         let root = absolute(path)?;
         ensure!(
             regular(&root, true),
-            "目录不存在或为链接：{}",
+            "Folder does not exist or is a link: {}",
             path.display()
         );
         search.probe(&root);
@@ -478,7 +472,7 @@ mod tests {
     fn finds_distinct_layers_and_respects_explicit_target() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
-        let game = dir.join("游戏 GTA VI");
+        let game = dir.join("Game GTA VI");
         fs::create_dir(&game)?;
         fs::write(game.join(GAME), b"game")?;
         let mods = dir.join("Larp/mods");

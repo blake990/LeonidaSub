@@ -27,10 +27,12 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
                 return Ok(json!({"version":VERSION,"offline":!library::BUNDLE.is_empty()}))
             }
             Some("--dir") if folder.is_none() => {
-                folder = Some(PathBuf::from(args.next().context("缺少插件目录")?))
+                folder = Some(PathBuf::from(args.next().context("Missing mods folder")?))
             }
             Some("--db") if db.is_none() => {
-                db = Some(PathBuf::from(args.next().context("缺少字幕库目录")?))
+                db = Some(PathBuf::from(
+                    args.next().context("Missing subtitle library folder")?,
+                ))
             }
             Some("--check") if !check => check = true,
             Some("--repair") if operation.is_none() => {
@@ -41,20 +43,20 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
             }
             Some("--save-changes") if !save => save = true,
             Some("--silent") if !silent => silent = true,
-            _ => bail!("未知或重复参数：{}", arg.to_string_lossy()),
+            _ => bail!("Unknown or duplicate argument: {}", arg.to_string_lossy()),
         }
     }
     ensure!(
         silent || check,
-        "命令行安装请指定 --silent，检查目录请用 --check"
+        "Use --silent for command-line install, or --check to inspect a folder"
     );
     ensure!(
         !save || operation == Some(install::Maintenance::Repair),
-        "仅 --repair 可搭配 --save-changes"
+        "--save-changes can only be used with --repair"
     );
     ensure!(
         operation.is_none() || (folder.is_some() && db.is_none()),
-        "修复和卸载请指定 --dir 插件目录，勿使用 --db"
+        "Repair and uninstall require --dir <mods folder> without --db"
     );
     if operation == Some(install::Maintenance::Uninstall) {
         if let Some(root) = folder.as_deref() {
@@ -66,16 +68,16 @@ fn command(args: Vec<std::ffi::OsString>) -> Result<Value> {
     let mut found = discovery::discover(folder.as_deref())?;
     ensure!(
         !found.is_empty(),
-        "请先安装 ViceHook，或通过 --dir 指定插件目录"
+        "Install ViceHook first, or pass --dir <mods folder>"
     );
     ensure!(
         found.len() == 1,
-        "发现多个 ViceHook，请用 --dir 指定其中一个：{}",
+        "Multiple ViceHook folders found; specify one with --dir: {}",
         found
             .iter()
             .map(|t| t.mods.display().to_string())
             .collect::<Vec<_>>()
-            .join("、")
+            .join(", ")
     );
     let target = found.remove(0);
     if let Some(op) = operation {

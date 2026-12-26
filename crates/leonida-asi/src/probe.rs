@@ -6,6 +6,7 @@ mod police;
 
 use crate::anchors::ResolvedAnchors;
 use leonida_core::config::LeonidaConfig;
+use leonida_core::history::{HistoryChannel, SpeechObservation};
 use leonida_core::snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,
     NativeSubtitleSize, OverheadCaption, PoliceHudState, PoliceSuspectCard, PoliceVisualState,
@@ -14,13 +15,14 @@ use leonida_core::snapshot::{
 use leonida_core::{joaat, partial_joaat};
 use leonida_db::{PoliceDispatchFsm, SubtitleDatabase};
 use leonida_vicehook::memory::{
-    begin_frame, is_readable, read_bytes, read_copy, read_ptr, take_virtual_query_stats,
+    begin_frame, is_readable, read_bytes, read_copy, read_ptr, safe_call_ptr1,
+    take_virtual_query_stats,
 };
 use leonida_vicehook::natives;
 use leonida_vicehook::types::{Entity, Ped};
 use rustc_hash::FxHashMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -35,28 +37,56 @@ const MAX_RADIO_SECONDS: f64 = 3.0 * 60.0 * 60.0;
 
 pub struct ProbeLogger {
     start: Instant,
-    file: Option<File>,
+    last_flush: Instant,
+    file: Option<BufWriter<File>>,
 }
 
 impl ProbeLogger {
     pub fn open(path: PathBuf) -> Self {
+        let now = Instant::now();
         let file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(&path)
-            .ok();
+            .ok()
+            .map(BufWriter::new);
         Self {
-            start: Instant::now(),
+            start: now,
+            last_flush: now,
             file,
+        }
+    }
+
+    pub fn flush(&mut self) {
+        if let Some(ref mut f) = self.file {
+            let _ = f.flush();
+            self.last_flush = Instant::now();
+        }
+    }
+
+    pub fn flush_if_due(&mut self) {
+        if self.last_flush.elapsed() >= Duration::from_secs(1) {
+            self.flush();
         }
     }
 
     pub fn line(&mut self, msg: &str) {
         let elapsed = self.start.elapsed().as_secs_f64();
+        let urgent = elapsed < 2.0
+            || msg.contains("_ERR")
+            || msg.contains("failed")
+            || msg.contains("unavailable")
+            || msg.contains("Dump")
+            || msg.contains("[M3_")
+            || msg.contains("DB ")
+            || self.last_flush.elapsed() >= Duration::from_secs(1);
         if let Some(ref mut f) = self.file {
             let _ = writeln!(f, "[{elapsed:8.3}s] {msg}");
-            let _ = f.flush();
+            if urgent {
+                let _ = f.flush();
+                self.last_flush = Instant::now();
+            }
         }
     }
 
@@ -83,9 +113,7 @@ impl ProbeLogger {
                 let _ = writeln!(f, "  +0x{off:03X}: {hex_part:<47} |{u32_part}");
             }
         }
-        if let Some(ref mut f) = self.file {
-            let _ = f.flush();
-        }
+        self.flush();
     }
 
     fn inspect_radio_subobject(&mut self, db: &SubtitleDatabase, ptr: usize) {
@@ -151,9 +179,18 @@ pub struct LiveProbeEngine {
 
     // M3 Police Scanner state
     police_fsm: PoliceDispatchFsm,
+    last_police_cfg: Option<leonida_core::config::PoliceLayoutConfig>,
+    last_police_fsm_version: Option<u64>,
     last_wanted_level: i32,
     last_wanted_poll: Instant,
     police_playback: police::Playback,
+
+    // Live Ambient Dialogue History emission queue
+    pending_history: Vec<SpeechObservation>,
+    pending_scene_break: bool,
+    last_radio_history_key: Option<(usize, u32)>,
+    last_police_history_key: Option<(usize, usize, u32, u32)>,
+
     // Per-phase microsecond profiler (logs once every 3s)
     perf_window_start: Instant,
     perf_ticks: u32,
@@ -185,6 +222,7 @@ impl LiveProbeEngine {
         let perf_initial_windows = self.perf_initial_windows;
         let logger = ProbeLogger {
             start: self.logger.start,
+            last_flush: self.logger.last_flush,
             file: self.logger.file.take(),
         };
         *self = Self::with_logger(std::mem::take(&mut self.anchors), logger);
@@ -214,9 +252,15 @@ impl LiveProbeEngine {
             active_radio: None,
             npc: npc::NpcState::default(),
             police_fsm: PoliceDispatchFsm::default(),
+            last_police_cfg: None,
+            last_police_fsm_version: None,
             last_wanted_level: 0,
             last_wanted_poll: Instant::now() - std::time::Duration::from_secs(1),
             police_playback: police::Playback::default(),
+            pending_history: Vec::new(),
+            pending_scene_break: false,
+            last_radio_history_key: None,
+            last_police_history_key: None,
             perf_window_start: Instant::now(),
             perf_ticks: 0,
             perf_max_total_us: 0,
@@ -230,6 +274,12 @@ impl LiveProbeEngine {
             perf_last_ped_hits: 0,
             perf_initial_windows: 5,
         }
+    }
+
+    pub fn drain_history(&mut self) -> (bool, Vec<SpeechObservation>) {
+        let scene_break = std::mem::take(&mut self.pending_scene_break);
+        let obs = std::mem::take(&mut self.pending_history);
+        (scene_break, obs)
     }
 
     pub fn tick(
@@ -253,15 +303,25 @@ impl LiveProbeEngine {
         }
         snapshot.native_subtitle_size = cfg.npc.native_subtitle_size;
 
-        let prev_probe = snapshot.probe_status.clone();
+        let had_probe_status = snapshot.probe_status.is_some();
         let prev_lyrics_vis = snapshot.lyrics.visible;
         let prev_lyrics_idx = snapshot.lyrics.active_index;
-        let prev_lyrics_title = snapshot.lyrics.track_title.clone();
-        let prev_radio_text = snapshot.radio_caption.translated.clone();
+        let prev_lyrics_hash = fnv1a_str(&snapshot.lyrics.track_title);
+        let prev_radio_vis = snapshot.radio_caption.visible;
+        let prev_radio_hash = fnv1a_str(&snapshot.radio_caption.source);
         let prev_police_vis = snapshot.police.visible;
+        let prev_police_ver = self.last_police_fsm_version;
 
         let slow_elapsed = poll_elapsed(&mut self.last_slow_poll, now, force_dump || was_preview);
         let slow_due = slow_elapsed.is_some();
+
+        // Fast path: between 12.5 Hz slow polls with no active overhead speakers, do zero game native calls.
+        if !slow_due && !force_dump && !was_preview && !self.npc.has_active_speakers() {
+            if !snapshot.overhead_captions.is_empty() {
+                snapshot.overhead_captions.clear();
+            }
+            return;
+        }
 
         snapshot.overhead_captions.clear();
         if slow_due {
@@ -281,11 +341,7 @@ impl LiveProbeEngine {
             snapshot.radio_caption = RadioCaptionState::default();
             snapshot.police = PoliceHudState::default();
             snapshot.probe_status = None;
-            if snapshot.probe_status != prev_probe
-                || prev_police_vis
-                || prev_lyrics_vis
-                || !prev_radio_text.is_empty()
-            {
+            if had_probe_status || prev_police_vis || prev_lyrics_vis || prev_radio_vis {
                 snapshot.revision = snapshot.revision.wrapping_add(1);
             }
             return;
@@ -293,7 +349,9 @@ impl LiveProbeEngine {
 
         // 1. One-time real GTA VI head bone discovery
         if force_dump
-            || (!self.head_bone_probed && cfg.npc.display != leonida_core::ChannelDisplayMode::Off)
+            || (!self.head_bone_probed
+                && (cfg.npc.display != leonida_core::ChannelDisplayMode::Off
+                    || cfg.history.enabled))
         {
             self.probe_head_bone_once(player);
         }
@@ -385,15 +443,20 @@ impl LiveProbeEngine {
             None
         };
 
-        // Only bump snapshot.revision when main 4K HUD state actually changed;
-        // overhead captions animate independently on hardware 144 Hz DComp visuals.
+        // Only bump snapshot.revision when main HUD state actually changed;
+        // overhead captions animate independently on hardware DComp visuals.
         let changed = snapshot.lyrics.visible != prev_lyrics_vis
             || snapshot.lyrics.active_index != prev_lyrics_idx
-            || snapshot.lyrics.track_title != prev_lyrics_title
-            || snapshot.radio_caption.translated != prev_radio_text
+            || fnv1a_str(&snapshot.lyrics.track_title) != prev_lyrics_hash
+            || snapshot.radio_caption.visible != prev_radio_vis
+            || fnv1a_str(&snapshot.radio_caption.source) != prev_radio_hash
             || snapshot.police.visible != prev_police_vis
-            || snapshot.probe_status != prev_probe
+            || self.last_police_fsm_version != prev_police_ver
+            || snapshot.probe_status.is_some() != had_probe_status
             || force_dump;
+        if force_dump {
+            self.logger.flush();
+        }
         if changed {
             snapshot.revision = snapshot.revision.wrapping_add(1);
         }
@@ -521,13 +584,7 @@ impl LiveProbeEngine {
                 if mgr > 0x1_0000_0000 {
                     // Resolve player's audRadioAudioEntity* lock-free via 0x4FD4560 (fallback: mgr+0x0F90)
                     let ent = if let Some(fn_ent_addr) = self.anchors.fn_get_player_radio_entity {
-                        unsafe {
-                            let f: unsafe extern "C" fn(
-                                *mut core::ffi::c_void,
-                            )
-                                -> *mut core::ffi::c_void = core::mem::transmute(fn_ent_addr);
-                            f(mgr as *mut core::ffi::c_void) as usize
-                        }
+                        unsafe { safe_call_ptr1(fn_ent_addr, mgr) }.unwrap_or(0)
                     } else {
                         read_ptr(mgr + 0x0F90).unwrap_or(0)
                     };
@@ -858,7 +915,11 @@ impl LiveProbeEngine {
         if !natives::is_live_world_cam_rendering() {
             snapshot.lyrics.visible = false;
             snapshot.radio_caption.visible = false;
-            return format!("Radio:{st_log_label} (cutscene)");
+            return if force_dump || cfg.general.probe_mode {
+                format!("Radio:{st_log_label} (cutscene)")
+            } else {
+                String::new()
+            };
         }
 
         if radio_audible && slot_playing && st_idx >= 0 && st_idx != 255 {
@@ -869,27 +930,75 @@ impl LiveProbeEngine {
                     pos_sec,
                     cfg.music.max_visible_lines,
                 );
-                return format!("Radio:{st_log_label} t={pos_sec:.1}s MUSIC[{src}]");
+                return if force_dump || cfg.general.probe_mode {
+                    format!("Radio:{st_log_label} t={pos_sec:.1}s MUSIC[{src}]")
+                } else {
+                    String::new()
+                };
             }
             if let (Some(db), Some((track_idx, ref src))) = (db, &self.active_radio) {
                 if let Some(cue) = db.radio.lookup_cue_at(*track_idx, pos_sec) {
                     let tr = &db.radio.tracks[*track_idx];
+                    if cfg.history.enabled {
+                        let key = (*track_idx, cue.start_sec.to_bits());
+                        if self.last_radio_history_key != Some(key) {
+                            self.last_radio_history_key = Some(key);
+                            self.pending_history.push(SpeechObservation {
+                                channel: HistoryChannel::Radio,
+                                cped: 0,
+                                audio_id: 0,
+                                voice_hash: 0,
+                                track_id: tr.id.clone(),
+                                instance_handle: *track_idx as u64,
+                                cue_idx: cue.start_sec.to_bits() as usize,
+                                text: cue.source.clone(),
+                                world_pos: None,
+                                original_name: String::new(),
+                                role_hint: cue
+                                    .speaker
+                                    .as_deref()
+                                    .and_then(|s| (!s.trim().is_empty()).then_some("Host")),
+                                topics: Vec::new(),
+                                station_name: (!ui_station_name.is_empty())
+                                    .then(|| ui_station_name.to_string()),
+                                program_name: (!tr.program_name.trim().is_empty())
+                                    .then(|| tr.program_name.clone()),
+                                is_officer: false,
+                            });
+                        }
+                    }
                     snapshot.radio_caption = RadioCaptionState {
                         visible: true,
                         station_name: ui_station_name.to_string(),
                         program_name: tr.program_name.clone(),
                         speaker: cue.speaker.clone(),
                         source: cue.source.clone(),
-                        translated: cue.translated.clone(),
                         alpha: 1.0,
                     };
                 }
-                return format!("Radio:{st_log_label} t={pos_sec:.1}s PROG[{src}]");
+                return if force_dump || cfg.general.probe_mode {
+                    format!("Radio:{st_log_label} t={pos_sec:.1}s PROG[{src}]")
+                } else {
+                    String::new()
+                };
             }
         }
 
-        format!("Radio:{st_log_label} t={pos_sec:.1}s")
+        if force_dump || cfg.general.probe_mode {
+            format!("Radio:{st_log_label} t={pos_sec:.1}s")
+        } else {
+            String::new()
+        }
     }
+}
+
+fn fnv1a_str(s: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in s.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 fn poll_elapsed(last: &mut Option<Instant>, now: Instant, force: bool) -> Option<f32> {
@@ -909,7 +1018,6 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         program_name: "Night Drive".into(),
         speaker: Some("DJ".into()),
         source: "Clear skies tonight. Take the long way home.".into(),
-        translated: "今晚天晴，绕点远路回家吧。".into(),
         alpha: 1.0,
     };
     snapshot.lyrics = LyricsPanelState {
@@ -927,7 +1035,6 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 start_sec: 35.0,
                 end_sec: 40.0,
                 source: "Headlights stretch across the bay".to_string(),
-                translated: "车灯在海湾上连成一线".to_string(),
                 is_active: false,
                 progress: 1.0,
             },
@@ -936,7 +1043,6 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 start_sec: 40.0,
                 end_sec: 46.0,
                 source: "The last bridge turns to gold".to_string(),
-                translated: "最后一座桥染上了金色".to_string(),
                 is_active: true,
                 progress: 0.45,
             },
@@ -945,7 +1051,6 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
                 start_sec: 46.0,
                 end_sec: 52.0,
                 source: "And the city slips away".to_string(),
-                translated: "城市渐渐退向身后".to_string(),
                 is_active: false,
                 progress: 0.0,
             },
@@ -959,50 +1064,48 @@ fn fill_smoke_preview_snapshot(snapshot: &mut HudSnapshot, native_size: NativeSu
         distance_scale: 0.94,
         alpha: 1.0,
         source: "Hey, watch where you're driving in Vice Beach!".to_string(),
-        translated: "嘿，在罪恶海滩开车长点眼睛！".to_string(),
     }];
     snapshot.police = PoliceHudState {
         visible: true,
         wanted_level: 2,
         visual_state: PoliceVisualState::VisualConfirmed,
-        visual_headline: "确认目击".to_string(),
+        visual_headline: "Visual confirmed".to_string(),
         visual_age_sec: 2.0,
         report_age_sec: 2.0,
         mobility_age_sec: 2.0,
         tracker_age_sec: 0.0,
-        mobility_text: Some("向北步行".to_string()),
-        location_text: Some("罪恶海滩 · 海洋大道".to_string()),
+        mobility_text: Some("Heading north on foot".to_string()),
+        location_text: Some("Vice Beach · Ocean Drive".to_string()),
         location_age_sec: 2.0,
         tracker_text: None,
-        threat_tags: vec!["持械".to_string()],
-        suspects_count_label: Some("1 名嫌疑人".to_string()),
+        threat_tags: vec!["Armed".to_string()],
+        suspects_count_label: Some("1 suspect".to_string()),
         suspects: vec![PoliceSuspectCard {
-            label: "嫌疑人".to_string(),
-            appearance: "男性 · 中等身材".to_string(),
+            label: "Suspect".to_string(),
+            appearance: "Male · Medium build".to_string(),
             clothing: ClothingSnapshot {
-                top: Some("深色短袖".to_string()),
+                top: Some("Dark short-sleeve shirt".to_string()),
                 top_color_hex: Some(0x2B3A4A),
-                bottom: Some("蓝色牛仔裤".to_string()),
+                bottom: Some("Blue jeans".to_string()),
                 bottom_color_hex: Some(0x3B6EA5),
                 ..Default::default()
             },
         }],
         deployments: vec![DeploymentItem {
-            unit_label: "巡逻车".to_string(),
-            stage_label: "正在接近".to_string(),
-            direction: Some("北侧".to_string()),
+            unit_label: "Patrol car".to_string(),
+            stage_label: "Approaching".to_string(),
+            direction: Some("North".to_string()),
             age_sec: 3.0,
             remaining_sec: 17.0,
             is_urgent: false,
         }],
         major_event: MajorEventBanner {
             visible: true,
-            title: "请求增援".to_string(),
-            detail: "海洋大道北段".to_string(),
+            title: "Backup requested".to_string(),
+            detail: "North Ocean Drive".to_string(),
             alpha: 1.0,
         },
         caption_source: "Suspect spotted heading north on Ocean Drive.".to_string(),
-        caption_translated: "发现嫌疑人，正沿海洋大道北行。".to_string(),
         caption_visible: true,
         card_alpha: 1.0,
         caption_alpha: 1.0,
@@ -1017,10 +1120,10 @@ mod tests {
     #[test]
     fn preview_populates_each_channel_without_live_text() {
         let mut snap = HudSnapshot::default();
-        snap.radio_caption.translated = "live".into();
+        snap.radio_caption.source = "live".into();
         fill_smoke_preview_snapshot(&mut snap, NativeSubtitleSize::Medium);
         assert!(snap.radio_caption.visible);
-        assert_ne!(snap.radio_caption.translated, "live");
+        assert_ne!(snap.radio_caption.source, "live");
         assert!(!snap.radio_caption.source.trim().is_empty());
         assert!(snap.lyrics.visible && !snap.lyrics.lines.is_empty());
         assert!(!snap.overhead_captions.is_empty());

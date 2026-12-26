@@ -226,7 +226,10 @@ def create_test_window(user32):
 
 def overlay_visible(ui, target, width, height):
     overlay = ui.FindWindowW("LeonidaSubDCompOverlay", None)
-    if not overlay or ui.GetWindow(w.HWND(overlay), 4) != target:  # GW_OWNER
+    if not overlay:
+        return False
+    # Unowned popup overlay prevents Alt-Tab WDDM ownership deadlock.
+    if ui.GetWindow(w.HWND(overlay), 4):  # GW_OWNER
         return False
     rect = w.RECT()
     return (
@@ -631,7 +634,6 @@ def host(with_view: bool, quiet_seconds: int):
             "settings without active captions",
             lambda _: overlay_visible(ui, target, 1920, 1080),
         )
-        yield adjust("general", "ui_language", "en")
         hook.hotkey(35)
         yield adjust("npc", "native_subtitle_size", "large", down=False)
         yield adjust("npc", "follow_native_subtitle_size", False)
@@ -654,6 +656,8 @@ def host(with_view: bool, quiet_seconds: int):
         hook.hotkey(35)
         for name in ("single_swapchain", "layered", "dcomp"):
             yield backend(name)
+        yield adjust("render", "device", "warp")
+        yield adjust("render", "device", "hardware", down=False)
         yield adjust("general", "hide_when_unfocused", True)
         yield adjust("general", "hide_when_unfocused", False, down=False)
         yield adjust("npc", "require_line_of_sight", False)
@@ -704,9 +708,11 @@ def host(with_view: bool, quiet_seconds: int):
             lambda _: (
                 settings()["hotkeys"].get("panel_vk") == 220
                 and settings()["render"].get("ui_scale") == 1.0
-                and settings()["general"].get("ui_language") == "auto"
+                and settings()["render"].get("device") == "hardware"
                 and settings()["police"].get("caption_trigger") == "auto"
                 and settings()["police"].get("show_caption") is True
+                and settings()["police"].get("show_status_card") is False
+                and settings()["police"].get("show_major_event_banner") is False
                 and settings()["npc"].get("fade_start_distance_m") == 15.0
                 and settings()["general"].get("probe_mode") is False
                 and settings()["general"].get("hide_when_unfocused") is True
@@ -725,6 +731,7 @@ def host(with_view: bool, quiet_seconds: int):
         # The private desktop cannot own the foreground window.
         for _ in range(4):
             hook.hotkey(35)
+        hook.hotkey(34)
         yield adjust("general", "hide_when_unfocused", False)
         yield (
             "settings visible before focus loss",
@@ -1066,6 +1073,22 @@ def host(with_view: bool, quiet_seconds: int):
                     and overlay_visible(ui, replacement, 1920, 1080)
                 ),
             )
+        # Exercise Alt-Tab focus-loss hide + restore cycle via hide_when_unfocused.
+        other_win = create_test_window(ui)
+        ui.SetForegroundWindow(w.HWND(other_win))
+        ui.ShowWindow(w.HWND(replacement), 6)  # SW_MINIMIZE
+        yield (
+            "alt-tab focus loss hides overlay without crash",
+            lambda _: not overlay_visible(ui, replacement, 1920, 1080),
+        )
+        ui.ShowWindow(w.HWND(replacement), 4)  # SW_SHOWNOACTIVATE
+        ui.DestroyWindow(w.HWND(other_win))
+        ui.SetActiveWindow(w.HWND(replacement))
+        ui.SetFocus(w.HWND(replacement))
+        yield (
+            "alt-tab restore brings overlay back cleanly",
+            lambda d: overlay_visible(ui, replacement, 1920, 1080),
+        )
         for cycle in range(2):
             wait_until(
                 "paused script hides without a key callback",
@@ -1103,17 +1126,9 @@ def host(with_view: bool, quiet_seconds: int):
         ).resolve()
         same_pack = db / ".." / db.name
         alternate = original_config.replace(db.as_posix(), same_pack.as_posix())
-        if (db / "music/subtitles.zh-Hant.sqlite").is_file():
-            alternate = alternate.replace('"zh-Hans"', '"zh-Hant"')
         cfg.write_text(alternate, encoding="utf-8")
         hook.hotkey(117)
         yield "new loading request", lambda d: "DB: loading subtitles" in d
-        invalid = original_config.replace('"zh-Hans"', '"missing-language"')
-        cfg.write_text(invalid, encoding="utf-8")
-        hook.hotkey(117)
-        yield "latest invalid request rejected", lambda d: "DB: load failed:" in d
-        if log.read_text(encoding="utf-8").count("DB Ready:") != 1:
-            raise RuntimeError("An outdated database request became active")
         hook.hotkey(33)
         yield presented(hidden)
         play(2169261, VEHICLE)
@@ -1124,8 +1139,7 @@ def host(with_view: bool, quiet_seconds: int):
             encoding="utf-8",
         )
         hook.hotkey(117)
-        new_lang = tomllib.loads(alternate)["general"]["language"]
-        yield "reload while hidden", lambda d: f"DB Ready: lang={new_lang} " in d
+        yield "reload while hidden", lambda d: "DB Ready: " in d
         if overlay_visible(ui, replacement, 1920, 1080):
             raise RuntimeError(
                 "Database reload overrode the player's visibility setting"
@@ -1165,22 +1179,6 @@ def host(with_view: bool, quiet_seconds: int):
             play(2169266, WITHDRAW)
             yield checkpoint(
                 "withdrawal clears deployment", caption, match=WITHDRAW.hit(2)
-            )
-            hook.hotkey(186)
-            yield (
-                "cycle installed subtitle languages",
-                lambda d: (
-                    "DB Ready: lang=zh-Hans " in d
-                    and settings()["general"].get("language") == "zh-Hans"
-                ),
-            )
-            hook.hotkey(186)
-            yield (
-                "return to previous subtitle language",
-                lambda d: (
-                    "DB Ready: lang=zh-Hant " in d
-                    and settings()["general"].get("language") == "zh-Hant"
-                ),
             )
 
     for name, ready in scenario():
@@ -1231,25 +1229,25 @@ def synthetic_pack(root: Path) -> Path:
                INSERT INTO tracks VALUES(1,'sample','Night Ferry',3,'{}');""",
         ),
         (
-            music / "subtitles.zh-Hant.sqlite",
+            music / "subtitles.en.sqlite",
             """CREATE TABLE subtitle_cue(audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
-               INSERT INTO subtitle_cue VALUES('sample',0,3,'Night Ferry','夜渡',NULL);""",
+               INSERT INTO subtitle_cue VALUES('sample',0,3,'Night Ferry','',NULL);""",
         ),
         (
-            police / "unified.subtitles.zh-Hans.sqlite",
+            police / "unified.subtitles.en.sqlite",
             f"""CREATE TABLE subtitle_sources(canonical_source_id TEXT PRIMARY KEY);
                INSERT INTO subtitle_sources VALUES('{PHASE.audio_id}'),('{VEHICLE.audio_id}'),
                  ('{CHATTER.audio_id}'),('{RETRACT.audio_id}'),
                  ('{DEPLOY.audio_id}'),('{WITHDRAW.audio_id}');
                CREATE TABLE subtitle_cue(audio_id TEXT,a REAL,b REAL,src TEXT,zh TEXT,speaker TEXT);
                INSERT INTO subtitle_cue VALUES
-                 ('{PHASE.audio_id}',0,{PHASE.duration_ms / 1000},'Report received.','已接报。','Central/heli dispatch'),
-                 ('{VEHICLE.audio_id}',0,{VEHICLE.duration_ms / 1000},'Muscle car.','肌肉车。','Central/heli dispatch'),
-                 ('{CHATTER.audio_id}',0,1,'Copy.','收到。','Central/heli dispatch'),
-                 ('{CHATTER.audio_id}',1.4,2,'Standing by.','待命。','Central/heli dispatch'),
-                 ('{RETRACT.audio_id}',0,2,'Disregard the car.','撤回车辆通报。','Central/heli dispatch'),
-                 ('{DEPLOY.audio_id}',0,2,'Unit six responding.','六号车已出发。','Central/heli dispatch'),
-                 ('{WITHDRAW.audio_id}',0,2,'Unit six returning.','六号车撤回。','Central/heli dispatch');""",
+                 ('{PHASE.audio_id}',0,{PHASE.duration_ms / 1000},'Report received.','','Central/heli dispatch'),
+                 ('{VEHICLE.audio_id}',0,{VEHICLE.duration_ms / 1000},'Muscle car.','','Central/heli dispatch'),
+                 ('{CHATTER.audio_id}',0,1,'Copy.','','Central/heli dispatch'),
+                 ('{CHATTER.audio_id}',1.4,2,'Standing by.','','Central/heli dispatch'),
+                 ('{RETRACT.audio_id}',0,2,'Disregard the car.','','Central/heli dispatch'),
+                 ('{DEPLOY.audio_id}',0,2,'Unit six responding.','','Central/heli dispatch'),
+                 ('{WITHDRAW.audio_id}',0,2,'Unit six returning.','','Central/heli dispatch');""",
         ),
     ]:
         with closing(sqlite3.connect(path)) as db:
@@ -1280,7 +1278,7 @@ def synthetic_pack(root: Path) -> Path:
                 {
                     "target": "mobility",
                     "operation": "set",
-                    "values": {"mode": "car", "vehicleClass": "肌肉车"},
+                    "values": {"mode": "car", "vehicleClass": "Muscle car"},
                 },
             ],
         },
@@ -1295,7 +1293,7 @@ def synthetic_pack(root: Path) -> Path:
         return {
             "target": "deployment",
             "operation": "set",
-            "values": {"unit": "六号车", "stage": stage},
+            "values": {"unit": "Unit 6", "stage": stage},
         }
 
     def report(*effects):
@@ -1387,10 +1385,11 @@ def main():
                 "deployment_duration_sec = 0.75\n"
             )
             (work / "LeonidaSub.toml").write_text(
-                f'[general]\nlanguage = "zh-Hans"\nhide_when_unfocused = false\n{explicit}\n'
+                f"[general]\nhide_when_unfocused = false\n{explicit}\n"
                 "[hotkeys]\nreload_config_vk = 117\n"
                 "[npc]\nmax_distance_m = 15.0\n"
-                '[police]\ncaption_trigger = "auto" # listen near police\n'
+                '[police]\nshow_status_card = true\nshow_major_event_banner = true\n'
+                'caption_trigger = "auto" # listen near police\n'
                 f"show_ambient_captions = false # legacy preference\n{timers}",
                 encoding="utf-8",
             )

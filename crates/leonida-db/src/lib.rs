@@ -1,4 +1,4 @@
-//! Pure-subtitle zero-fingerprint SQLite loader & multi-language index.
+//! Pure-subtitle zero-fingerprint SQLite loader (English `src` column only).
 
 pub mod music;
 pub mod npc;
@@ -8,21 +8,19 @@ pub mod radio;
 
 use anyhow::Result;
 use leonida_core::joaat;
+use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Instant;
 
 pub use music::{MusicIndex, MusicTrack};
-pub use npc::{NpcIndex, NpcTrack};
+pub use npc::{NpcIndex, NpcTrack, TopicRef, TopicRole};
 pub use police::{PoliceIndex, PoliceTrack};
 pub use police_fsm::PoliceDispatchFsm;
 pub use radio::{RadioIndex, RadioTrack};
 
 #[derive(Debug, Clone, Default)]
 pub struct DbLoadStats {
-    pub active_language: String,
-    pub available_languages: Vec<String>,
-    pub channel_languages: BTreeMap<&'static str, String>,
     pub music_tracks: usize,
     pub music_cues: usize,
     pub radio_tracks: usize,
@@ -45,25 +43,20 @@ pub struct SubtitleDatabase {
 }
 
 impl SubtitleDatabase {
-    /// Open a subtitle database directory, auto-discovering available languages
-    /// and falling back gracefully if `preferred_lang` is absent.
-    pub fn open(db_root: &Path, preferred_lang: &str) -> Result<Self> {
+    /// Open a subtitle database directory, auto-selecting `en` if present,
+    /// otherwise `zh-Hans` (reading only the original English `src` column),
+    /// or the first readable subtitle database for each channel.
+    pub fn open(db_root: &Path) -> Result<Self> {
         let t0 = Instant::now();
-        let mut all = BTreeSet::new();
-        let mut channel_languages = BTreeMap::new();
+        let mut channel_files = BTreeMap::new();
         for (name, prefix) in CHANNELS {
             let langs = languages_in(&db_root.join(name), prefix);
-            if let Some(lang) = language_for(&langs, preferred_lang) {
-                channel_languages.insert(name, lang.to_owned());
+            if let Some(lang) = preferred_pack_lang(&langs) {
+                channel_files.insert(name, lang.to_owned());
             }
-            all.extend(langs);
         }
-        let active_language = language_for(&all, preferred_lang)
-            .unwrap_or(preferred_lang)
-            .to_owned();
-        let available_languages = all.into_iter().collect();
         let lang = |name: &str| {
-            channel_languages
+            channel_files
                 .get(name)
                 .map(String::as_str)
                 .unwrap_or_default()
@@ -74,9 +67,6 @@ impl SubtitleDatabase {
         let police = PoliceIndex::load(&db_root.join("police"), lang("police"))?;
 
         let stats = DbLoadStats {
-            active_language,
-            available_languages,
-            channel_languages,
             music_tracks: music.tracks.len(),
             music_cues: music.cue_count,
             radio_tracks: radio.tracks.len(),
@@ -99,6 +89,53 @@ impl SubtitleDatabase {
     }
 }
 
+/// Open a read-only SQLite database using immutable URI mode with mmap + memory temp store.
+pub(crate) fn open_immutable_ro(path: &Path) -> Result<Connection> {
+    let uri = sqlite_immutable_uri(path);
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | OpenFlags::SQLITE_OPEN_URI;
+    let conn = Connection::open_with_flags(&uri, flags).or_else(|_| {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    })?;
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA mmap_size = 268435456; PRAGMA temp_store = MEMORY;",
+    );
+    Ok(conn)
+}
+
+fn sqlite_immutable_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let stripped = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let mut encoded = String::with_capacity(stripped.len() + 32);
+    encoded.push_str("file:///");
+    for b in stripped.trim_start_matches('/').bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'/' | b':' | b'~' => {
+                encoded.push(b as char);
+            }
+            b => {
+                encoded.push('%');
+                encoded.push(hex_upper(b >> 4));
+                encoded.push(hex_upper(b & 0x0F));
+            }
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    encoded
+}
+
+#[inline]
+fn hex_upper(n: u8) -> char {
+    match n {
+        0..=9 => (b'0' + n) as char,
+        _ => (b'A' + (n - 10)) as char,
+    }
+}
+
 const CHANNELS: [(&str, &str); 4] = [
     ("music", "subtitles."),
     ("radio", "subtitles."),
@@ -106,15 +143,11 @@ const CHANNELS: [(&str, &str); 4] = [
     ("police", "unified.subtitles."),
 ];
 
-fn cue_database(path: &Path) -> Option<rusqlite::Connection> {
-    let Ok(conn) =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-    else {
-        return None;
-    };
+fn cue_database(path: &Path) -> Option<Connection> {
+    let conn = open_immutable_ro(path).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::ZERO);
     conn.query_row(
-        "SELECT audio_id, a, b, src, zh, speaker FROM subtitle_cue LIMIT 1",
+        "SELECT audio_id, a, b, src, speaker FROM subtitle_cue LIMIT 1",
         [],
         |row| {
             let id: String = row.get(0)?;
@@ -177,20 +210,11 @@ fn languages_in(dir: &Path, prefix: &str) -> BTreeSet<String> {
     langs
 }
 
-fn language_for<'a>(available: &'a BTreeSet<String>, preferred: &str) -> Option<&'a str> {
-    fn family(tag: &str) -> &str {
-        tag.split(['-', '_']).next().unwrap_or_default()
-    }
-    let preferred_family = family(preferred);
+fn preferred_pack_lang(available: &BTreeSet<String>) -> Option<&str> {
     available
         .iter()
-        .find(|s| s.eq_ignore_ascii_case(preferred))
+        .find(|s| s.eq_ignore_ascii_case("en"))
         .or_else(|| available.get("zh-Hans"))
-        .or_else(|| {
-            available
-                .iter()
-                .find(|s| family(s).eq_ignore_ascii_case(preferred_family))
-        })
         .or_else(|| available.first())
         .map(String::as_str)
 }

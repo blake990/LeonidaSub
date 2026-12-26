@@ -45,7 +45,7 @@ class ReleaseTests(unittest.TestCase):
             release.package(root)
             sums = (root / release.SUMS).read_bytes()
             with zipfile.ZipFile(root / release.ARCHIVE) as archive:
-                self.assertEqual(len(archive.namelist()), 12)
+                self.assertEqual(len(archive.namelist()), 11)
                 self.assertEqual(archive.read(release.LICENSES), b"test notice")
                 self.assertTrue(all("/" not in name for name in archive.namelist()))
                 self.assertEqual(
@@ -60,62 +60,29 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 release.verify(root)
 
-    def test_both_packaged_guides_link_to_upstream_credits_in_their_language(self):
+    def test_packaged_guide_links_to_upstream_credits(self):
         notice = release.payload("NOTICE.md").decode("utf-8")
         notes = release.release_notes(
             (release.ROOT / "CHANGELOG.md").read_text("utf-8"), publishing=False
         )
-        for guide, heading in (
-            ("README.md", "简体中文"),
-            ("README.en.md", "English"),
+        body = release.payload("README.md").decode("utf-8")
+        anchor = "NOTICE.md#english"
+        self.assertIn(f"]({anchor})", body)
+        self.assertIn(anchor, notes)
+        _, marker, following = notice.partition("\n## English\n")
+        self.assertTrue(marker)
+        section = following.partition("\n## ")[0]
+        for project in ("GameSub", "LocalizationPlus", "GameSub Overlay"):
+            self.assertIn(project, section)
+        for repo in (
+            "liusihang/GTAVI-Radio-ZH",
+            "liusihang/Veyra-LocalizationPlus",
+            "jimokulou2-ops/gamesub-overlay",
         ):
-            with self.subTest(guide=guide):
-                body = release.payload(guide).decode("utf-8")
-                anchor = "NOTICE.md#" + heading.lower()
-                self.assertIn(f"]({anchor})", body)
-                self.assertIn(anchor, notes)
-                _, marker, following = notice.partition(f"\n## {heading}\n")
-                self.assertTrue(marker)
-                section = following.partition("\n## ")[0]
-                for project in ("GameSub", "LocalizationPlus", "GameSub Overlay"):
-                    self.assertIn(project, section)
-                for repo in (
-                    "liusihang/GTAVI-Radio-ZH",
-                    "liusihang/Veyra-LocalizationPlus",
-                    "jimokulou2-ops/gamesub-overlay",
-                ):
-                    url = f"https://github.com/{repo}"
-                    self.assertIn(f"]({url})", body)
-                    self.assertIn(url, notice)
-                    self.assertIn(url, notes)
-
-    def test_translated_guides_keep_language_links_and_examples_in_sync(self):
-        def examples(markdown):
-            return re.findall(
-                r"^```(bash|text|toml)\n(.*?)^```",
-                markdown,
-                re.DOTALL | re.MULTILINE,
-            )
-
-        for en, zh in (
-            ("README.md", "README.en.md"),
-            ("CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md"),
-            ("docs/design.md", "docs/design.zh-CN.md"),
-            ("docs/releasing.md", "docs/releasing.zh-CN.md"),
-            ("docs/police.en.md", "docs/police.md"),
-            ("docs/m0-analysis.en.md", "docs/m0-analysis.md"),
-            ("docs/m0-offsets.en.md", "docs/m0-offsets.md"),
-        ):
-            with self.subTest(guide=en):
-                english = (release.ROOT / en).read_text("utf-8")
-                chinese = (release.ROOT / zh).read_text("utf-8")
-                self.assertIn(Path(zh).name, english)
-                self.assertIn(Path(en).name, chinese)
-                self.assertEqual(examples(english), examples(chinese))
-                self.assertEqual(
-                    re.findall(r"0x[\da-fA-F]+", english),
-                    re.findall(r"0x[\da-fA-F]+", chinese),
-                )
+            url = f"https://github.com/{repo}"
+            self.assertIn(f"]({url})", body)
+            self.assertIn(url, notice)
+            self.assertIn(url, notes)
 
     def test_rejects_wrong_architecture_version_and_private_paths(self):
         name = "LeonidaSub.asi"

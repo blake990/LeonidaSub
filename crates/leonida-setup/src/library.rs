@@ -16,7 +16,6 @@ pub const BUNDLE: &[u8] = include_bytes!(env!("LEONIDA_LIBRARY"));
 pub struct Plan {
     pub db: PathBuf,
     pub tracks: Option<[usize; 4]>,
-    pub language: String,
     pub original: Option<String>,
     pub redirect: bool,
 }
@@ -45,50 +44,83 @@ impl Plan {
             None => fs::read_to_string(default)?,
         }
         .parse::<DocumentMut>()?;
-        let new = self.db.to_str().context("字幕库路径无法写入 UTF-8 配置")?;
+        let new = self
+            .db
+            .to_str()
+            .context("Subtitle library path is not valid UTF-8")?;
         doc["general"]["db_dir"] = value(new);
         Ok(Some(doc.to_string()))
     }
 }
 
-pub fn inspect(path: &Path, language: &str) -> Result<[usize; 4]> {
-    for channel in ["music", "radio", "npc", "police"] {
-        ensure!(path.join(channel).is_dir(), "缺少 {channel} 字幕库");
+fn find_police_subtitle_file(dir: &Path) -> Option<PathBuf> {
+    for preferred in ["en", "zh-Hans"] {
+        let candidate = dir.join(format!("unified.subtitles.{preferred}.sqlite"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
     }
-    let db = SubtitleDatabase::open(path, language)?;
+    let mut found: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("unified.subtitles.") && n.ends_with(".sqlite"))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+pub fn inspect(path: &Path) -> Result<[usize; 4]> {
+    for channel in ["music", "radio", "npc", "police"] {
+        ensure!(
+            path.join(channel).is_dir(),
+            "Missing {channel} subtitle folder"
+        );
+    }
+    let db = SubtitleDatabase::open(path)?;
     ensure!(
         db.music.tracks.iter().any(|t| !t.cues.is_empty()),
-        "没有可用歌词"
+        "No usable music lyrics found"
     );
     ensure!(
         db.radio.tracks.iter().any(|t| !t.cues.is_empty()),
-        "没有可用电台字幕"
+        "No usable radio subtitles found"
     );
     ensure!(
         db.npc.tracks.iter().any(|t| t.cue_len > 0),
-        "没有可用路人字幕"
+        "No usable ambient NPC subtitles found"
     );
     ensure!(
         db.police.loaded && db.police.track_count() > 0 && db.police.cue_count > 0,
-        "没有可用警频字幕"
+        "No usable police dispatch subtitles found"
     );
     if db.police.indexed_sources > 0 {
         let dir = path.join("police");
-        let lang = db
-            .stats
-            .channel_languages
-            .get("police")
-            .context("警频字幕缺失")?;
-        let sub = Connection::open_with_flags(
-            dir.join(format!("unified.subtitles.{lang}.sqlite")),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        sub.query_row("SELECT 1 FROM subtitle_cue c JOIN subtitle_sources s ON s.canonical_source_id=c.audio_id WHERE c.b>c.a AND (length(c.src)>0 OR length(c.zh)>0) LIMIT 1", [], |_| Ok(())).context("警频索引与字幕不匹配")?;
+        let sub_path =
+            find_police_subtitle_file(&dir).context("Police subtitle database is missing")?;
+        let sub = Connection::open_with_flags(sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        sub.query_row(
+            "SELECT 1 FROM subtitle_cue c JOIN subtitle_sources s ON s.canonical_source_id=c.audio_id WHERE c.b>c.a AND length(c.src)>0 LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .context("Police index does not match subtitle cues")?;
         let meta = Connection::open_with_flags(
             dir.join("police-metadata.sqlite"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        meta.query_row("SELECT 1 FROM audio_metadata WHERE length(asset_id)>0 AND json_valid(metadata_json) LIMIT 1", [], |_| Ok(())).context("缺少警情数据")?;
+        meta.query_row(
+            "SELECT 1 FROM audio_metadata WHERE length(asset_id)>0 AND json_valid(metadata_json) LIMIT 1",
+            [],
+            |_| Ok(()),
+        )
+        .context("Police metadata table is missing")?;
     }
     Ok([
         db.stats.music_tracks,
@@ -126,13 +158,12 @@ fn paths(target: &Installation) -> Vec<PathBuf> {
 pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
     let config = target.mods.join(CONFIG);
     let cfg = LeonidaConfig::load_or_default(&config)
-        .context("无法读取 LeonidaSub.toml，请先检查配置内容")?;
+        .context("Cannot read LeonidaSub.toml; check its contents")?;
     let original = if config.try_exists()? {
         Some(fs::read_to_string(&config)?)
     } else {
         None
     };
-    let language = cfg.general.language;
     let configured = cfg.general.db_dir;
     let default = target.mods.join("LeonidaSub/db");
     let mut candidates = paths(target);
@@ -149,9 +180,11 @@ pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
         if checked.contains(&dir) {
             continue;
         }
-        let tracks = match inspect(&dir, &language) {
+        let tracks = match inspect(&dir) {
             Ok(tracks) => tracks,
-            Err(e) if manual.is_some() => return Err(e).context("请选择包含四路字幕的库目录"),
+            Err(e) if manual.is_some() => {
+                return Err(e).context("Choose a folder containing all four subtitle channels")
+            }
             Err(_) => {
                 checked.push(dir);
                 continue;
@@ -166,7 +199,6 @@ pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
         return Ok(Plan {
             db: dir,
             tracks: Some(tracks),
-            language,
             original,
             redirect,
         });
@@ -182,7 +214,6 @@ pub fn plan(target: &Installation, manual: Option<&Path>) -> Result<Plan> {
     Ok(Plan {
         db,
         tracks: None,
-        language,
         original,
         redirect,
     })

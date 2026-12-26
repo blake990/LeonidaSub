@@ -1,0 +1,1 @@
+Always speak to the user with terse, succinct plain english, assuming they are a layman when it comes to software development.

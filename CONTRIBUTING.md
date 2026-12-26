@@ -1,6 +1,6 @@
 # Contributing to LeonidaSub
 
-English · [简体中文](CONTRIBUTING.zh-CN.md) · [README](README.en.md)
+[README](README.md)
 
 We welcome issues and pull requests in English and Chinese.
 
@@ -20,7 +20,7 @@ cargo run --locked --release -p leonida-render --bin leonida-preview -- --smoke 
 python scripts/smoke_asi.py target/release/LeonidaSub.dll
 ```
 
-The standalone preview uses sample lines. Omit `--smoke` to explore it. Use **S** for text size, **B** for bilingual captions, **H** for paper white and **Esc** to exit. The ASI smoke test runs on a private Windows desktop. It compiles a ViceHook fixture, creates a small SQLite pack and checks playback, pause, reload and teardown. It requires a working Windows graphics session.
+The standalone preview uses sample lines. Omit `--smoke` to explore it. Use **S** for text size, **H** for paper white and **Esc** to exit. The ASI smoke test runs on a private Windows desktop. It compiles a ViceHook fixture, creates a small SQLite pack and checks playback, pause, reload and teardown. It requires a working Windows graphics session.
 
 For an in-game build, use a copy of `target/release/LeonidaSub.dll` named `LeonidaSub.asi`. Keep only one active copy. See [local deployment and rollback](docs/releasing.md) for backup commands.
 
@@ -40,17 +40,17 @@ cargo test --workspace --locked
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-- Use a small fixture that reproduces the defect. For a timing fix, include the frame before and after a transition. For layout changes, check short and wrapped bilingual lines and the native dialogue band.
-- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi police_tests::pixels`. For the panel alone, use the filter `settings_pages_draw`. Check the 720p, 1080p and 2160p crops in both languages.
-- Optional tests use `LEONIDASUB_TEST_GAME_EXE` for a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` for a compatible GameSub folder. The [dispatch guide](docs/police.en.md) lists the checks. Leave both variables unset for synthetic tests.
+- Use a small fixture that reproduces the defect. For a timing fix, include the frame before and after a transition. For layout changes, check short and wrapped lines and the native dialogue band.
+- To export sample images in PowerShell, set `$env:LEONIDASUB_PREVIEW_DIR = "C:/Temp/LeonidaPreview"` and run `cargo test --locked -p leonida-asi police_tests::pixels`. For the panel alone, use the filter `settings_pages_draw`. Check the 720p, 1080p and 2160p crops.
+- Optional tests use `LEONIDASUB_TEST_GAME_EXE` for a local 1.0.2.1 executable and `LEONIDASUB_TEST_DB_DIR` for a compatible GameSub folder. The [dispatch guide](docs/police.md) lists the checks. Leave both variables unset for synthetic tests.
 - Keep a pull request focused. Explain the effect on players, how you tested it and any changes to settings. Identify whether evidence came from fixtures, preview or live gameplay.
 
-## Data and translation
+## Data and UI labels
 
-For [in-game settings](docs/settings.md), edit the [message catalog](crates/leonida-core/src/i18n.rs). Each entry pairs a stable ID with English and Simplified Chinese text, as in `Outline: "Text outline", "文字描边";`. Keep labels short and leave configuration keys and language tags unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
+For [in-game settings](docs/settings.md), edit the English [message catalog](crates/leonida-core/src/i18n.rs). Keep labels short and leave configuration keys unchanged. Use [the panel model](crates/leonida-core/src/panel.rs) to select messages. The renderer handles placement.
 
-Run `cargo test --locked -p leonida-core` to check both translations, English fallback and independent subtitle selection. Include a screenshot of the longest changed label. A new interface language also needs locale resolution, a menu choice and a round-trip test.
+Run `cargo test --locked -p leonida-core` to verify settings controls, key bindings and config round-trips. Include a screenshot of the longest changed label.
 
-Use invented lines and synthetic fixtures in this repository. Keep game binaries, saves, font files, ripped dialogue, lyrics and database archives out of commits. For upstream code, data definitions or design work, credit the authors in both languages in [NOTICE.md](NOTICE.md#english). Link the source revision and license, and describe what you adapted.
+Use invented lines and synthetic fixtures in this repository. Keep game binaries, saves, font files, ripped dialogue, lyrics and database archives out of commits. For upstream code, data definitions or design work, credit the authors in [NOTICE.md](NOTICE.md#english). Link the source revision and license, and describe what you adapted.
 
-For text corrections in the external database, use the [translation project](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations). For a correct line displayed late, in the wrong place or for the wrong speaker, file a LeonidaSub issue.
+For text corrections in the external database, use the [upstream database project](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations). For a correct line displayed late, in the wrong place or for the wrong speaker, file a LeonidaSub issue.

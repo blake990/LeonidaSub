@@ -97,7 +97,7 @@ impl Broadcasts<'_> {
             return Ok(());
         }
         self.draw(Line {
-            lines: select_caption_lines(&state.source, &state.translated, self.cfg.display),
+            lines: select_caption_lines(&state.source, self.cfg.display),
             speaker: sanitize_speaker_label(state.speaker.as_deref(), &state.station_name),
             opacity: state.alpha * opacity,
             position: Position::AboveDialogue(self.cfg.bottom_margin_px),
@@ -106,14 +106,9 @@ impl Broadcasts<'_> {
 
     pub fn dispatch(&self, view: &PoliceView, margin: f32) -> Result<()> {
         let (lines, opacity) = view.speech();
-        let speaker = if crate::text::has_cjk(lines.0) {
-            "警频"
-        } else {
-            "Dispatch"
-        };
         self.draw(Line {
             lines,
-            speaker: Some(speaker),
+            speaker: Some("Dispatch"),
             opacity,
             position: Position::BelowDialogue(margin),
         })
@@ -132,14 +127,13 @@ impl Broadcasts<'_> {
         let max_w = (self.cfg.max_width_px.max(160.0) * scale).min(self.width * 0.58);
         let px = BASE_NATIVE_SUBTITLE_PX_1080P * self.native_size.scale_factor();
         let prefix = match line.speaker {
-            Some(name) if crate::text::has_cjk(primary) => format!("{name}："),
             Some(name) => format!("{name}: "),
             None => String::new(),
         };
         let speaker_len = prefix.encode_utf16().count() as u32;
         let main = format!("{prefix}{primary}");
         let format = |size: f32| -> Result<IDWriteTextFormat> {
-            let format = self.text.create_format(
+            let format = self.text.create_format_uncached(
                 self.text.native_family(),
                 size,
                 TextEngine::weight_normal(),
@@ -257,10 +251,7 @@ mod tests {
         assert_eq!(sanitize_speaker_label(Some("DJ_VROCK_01"), ""), None);
         assert_eq!(sanitize_speaker_label(Some("unknown"), ""), None);
         assert_eq!(sanitize_speaker_label(Some("DJ"), "V-Rock"), Some("DJ"));
-        assert_eq!(
-            sanitize_speaker_label(Some("主持人"), "V-Rock"),
-            Some("主持人")
-        );
+        assert_eq!(sanitize_speaker_label(Some("Host"), "V-Rock"), Some("Host"));
         assert_eq!(
             sanitize_speaker_label(Some("Lazlow"), "V-Rock"),
             Some("Lazlow")

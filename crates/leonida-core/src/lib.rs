@@ -1,18 +1,21 @@
 pub mod config;
 pub mod controls;
+pub mod history;
 pub mod i18n;
 pub mod panel;
 pub mod snapshot;
+pub mod text_fix;
 
 pub use config::{
-    ChannelDisplayMode, HdrWhiteLevelMode, LeonidaConfig, OverlayAnchor, PoliceCaptionTrigger,
-    PoliceLayoutConfig,
+    ChannelDisplayMode, HdrWhiteLevelMode, HistoryConfig, HistorySide, LeonidaConfig,
+    NpcCaptionStyle, OverlayAnchor, PoliceCaptionTrigger, PoliceLayoutConfig,
 };
 pub use snapshot::{
     ClothingSnapshot, DeploymentItem, HudSnapshot, LyricsLine, LyricsPanelState, MajorEventBanner,
     NativeSubtitleSize, OverheadCaption, PoliceHudState, PoliceSuspectCard, PoliceVisualState,
     RadioCaptionState, SubtitleCue,
 };
+pub use text_fix::normalize_english_contractions;
 
 /// RAGE `atPartialStringHash`: lowercase ASCII Jenkins One-At-A-Time WITHOUT the 3-step finalizer.
 /// Verified 1:1 against GTA VI `audSpeechAudioEntity + 0x94` and `npc` DB `context_hash`.

@@ -143,8 +143,7 @@ pub fn cmd_inspect(db_dir: &Path) -> Result<()> {
     }
     let sizes = measure_dir(db_dir)?;
     let langs = discover_languages(db_dir);
-    let preferred = langs.first().map(|s| s.as_str()).unwrap_or("zh-Hans");
-    let db = SubtitleDatabase::open(db_dir, preferred)?;
+    let db = SubtitleDatabase::open(db_dir)?;
 
     println!("=== LeonidaSub DB Inspect: {} ===", db_dir.display());
     println!(
@@ -153,11 +152,8 @@ pub fn cmd_inspect(db_dir: &Path) -> Result<()> {
         sizes.subtitle_bytes as f64 / 1_048_576.0,
         sizes.fingerprint_bytes as f64 / 1_048_576.0,
     );
-    println!("Available languages: {:?}", db.stats.available_languages);
-    println!(
-        "Load time ({}): {} ms",
-        db.stats.active_language, db.stats.load_ms
-    );
+    println!("Available subtitle packs: {:?}", langs);
+    println!("Load time: {} ms", db.stats.load_ms);
     println!(
         "Music: {} tracks, {} cues | gr_hash={} sound_hash={} bank_stream={} container_wave={}",
         db.music.tracks.len(),
@@ -442,7 +438,7 @@ mod tests {
         sub_conn
             .execute_batch(
                 "CREATE TABLE subtitle_cue (audio_id TEXT, a REAL, b REAL, src TEXT, zh TEXT, speaker TEXT);
-                 INSERT INTO subtitle_cue VALUES ('audio_1', 0.0, 2.0, 'Hey!', '嘿！', NULL);",
+                 INSERT INTO subtitle_cue VALUES ('audio_1', 0.0, 2.0, 'Hey!', 'Hey!', NULL);",
             )
             .unwrap();
         drop(sub_conn);
@@ -455,7 +451,7 @@ mod tests {
         assert!(dst.join("npc/subtitles.zh-Hans.sqlite").is_file());
         assert!(dst.join("npc/conversations.json").is_file());
 
-        let db = SubtitleDatabase::open(&dst, "zh-Hans").unwrap();
+        let db = SubtitleDatabase::open(&dst).unwrap();
         assert_eq!(db.npc.tracks.len(), 1);
         assert_eq!(db.npc.cues_pool.len(), 1);
         assert!(db.npc.get_by_context_hash(0xdeadbeef).is_some());

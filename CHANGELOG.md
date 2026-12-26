@@ -1,4 +1,17 @@
-# Changelog · 更新记录
+# Changelog
+
+## Unreleased — Fork of Rakanrkk/LeonidaSub (2026-12-26)
+
+This fork of [Rakanrkk/LeonidaSub](https://github.com/Rakanrkk/LeonidaSub) builds on v0.2.9 with these additions:
+- **Live Ambient Dialogue History ("Brief Glass")** (`crates/leonida-core/src/history.rs`, `crates/leonida-render/src/history.rs`, `crates/leonida-asi/src/history_io.rs`):
+  - Plum-to-dusk-magenta frosted-glass side panel docked strictly inside the centered 16:9 HUD edges (flush at `x = 2955` on `3440×1440` when Right-anchored, with Left/Right toggle in Settings).
+  - Keyboard and PlayStation controls: `` ` `` / `R3 + D-Pad Left/Right` open/close (`Esc` / `○` close), `/` / `L3` enlarge/restore, `↑`/`↓`/`PageUp`/`PageDown` / `D-Pad` scroll, `End` / `×` jump to live, `Q`/`E`/`←`/`→` / `L1`/`R1` switch tabs (`All` / `Street` / `Radio` / `Police`), `Tab` / `□` Clean Screenshot mode, `C` / `△` copy active conversation to clipboard.
+  - Groups street conversations using bundled `npc/conversations.json` topics plus distance/time clustering, isolates phone calls, merges multi-cue lines in-place, assigns known role labels (`Officer`, `Dispatch`, `Heli`, `Air Traffic`, `Caller`, `Bartender`, etc.) plus per-group `Stranger 1/2/3`, holds 200 entries in session memory, and adds an optional `LeonidaSub.dialogue.txt` file logger toggle (off by default).
+- **Neon Sunset Blade settings menu**: Redesigned frosted dark-glass split panel with live style preview, plain-English descriptions, disabled dimming, **Saved** / warning badge, and dynamic Keyboard / PlayStation footer glyphs.
+- **8 pedestrian caption styles & occlusion fix**: Added `OffsetCallout` (default), `Mist`, `Pill`, `LightBubble`, `AccentTag`, `BottomStrip`, `NativeBar`, and `WarmSand`; improved anti-overlap nudging and leader lines; tightened player occlusion capsule and added `npc.blocked_opacity` (default `0.75`).
+- **PlayStation controller support**: Native DualShock 4 / DualSense USB & Bluetooth HID plus XInput (DS4Windows / Steam Input).
+- **English subtitle cleanup**: Restores missing apostrophes and capitalizes sentence starts on load without modifying downloaded subtitle files.
+- **Default renderer device**: Switched default `render.device` to `hardware` (with automatic `warp` fallback).
 
 ## v0.2.9 (2026-12-24)
 

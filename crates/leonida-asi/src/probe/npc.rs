@@ -1,13 +1,16 @@
 //! Ambient speech playback and overhead projection on the script thread.
 
 use super::{
-    is_readable, natives, read_bytes, read_copy, read_ptr, Entity, FxHashMap, HudSnapshot, Instant,
+    is_readable, natives, read_bytes, read_copy, read_ptr, FxHashMap, HudSnapshot, Instant,
     LeonidaConfig, LiveProbeEngine, OverheadCaption, Ped, SubtitleDatabase,
     VERIFIED_SKEL_HEAD_BONE_IDX,
 };
+use leonida_core::history::{HistoryChannel, SpeechObservation};
 use leonida_core::{config::NpcOverheadConfig, ChannelDisplayMode, SubtitleCue};
 use leonida_db::{NpcIndex, PoliceTrack};
+use leonida_vicehook::memory::{safe_call_bone_pos, safe_call_ptr1, safe_call_u32_ptr};
 use leonida_vicehook::types::ScrVector3;
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,13 +28,14 @@ const MAX_LOS_CACHE_ENTRIES: usize = 256;
 const LOS_CACHE_TTL: Duration = Duration::from_millis(600);
 const MAX_LOS_CHECKS_PER_TICK: usize = 1;
 const LOS_DISTANCE_MARGIN_M: f32 = 3.0;
+const PLAYER_OCCLUSION_RADIUS_M: f32 = 0.28;
+const PLAYER_BODY_BOTTOM_Z_OFFSET: f32 = -0.15;
+const PLAYER_BODY_TOP_Z_OFFSET: f32 = 0.82;
+const FIRST_PERSON_CAM_DIST_M: f32 = 0.75;
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Default)]
 struct AlignedVec4([f32; 4]);
-
-type GetBoneWorldPosFn =
-    unsafe extern "C" fn(skel: *mut core::ffi::c_void, out_pos: *mut AlignedVec4, bone_idx: u32);
 
 #[derive(Clone, Copy)]
 struct LosEntry {
@@ -58,6 +62,7 @@ impl Track {
 #[derive(Default)]
 struct LookupCache {
     entries: FxHashMap<Keys, Option<Track>>,
+    order: VecDeque<Keys>,
 }
 
 impl LookupCache {
@@ -88,8 +93,16 @@ impl LookupCache {
                 Some(Track::Officer(Arc::new(officer)))
             });
         if self.entries.len() >= MAX_LOOKUP_CACHE_ENTRIES {
-            self.entries.clear();
+            let evict = MAX_LOOKUP_CACHE_ENTRIES / 2;
+            for _ in 0..evict {
+                if let Some(old) = self.order.pop_front() {
+                    self.entries.remove(&old);
+                } else {
+                    break;
+                }
+            }
         }
+        self.order.push_back(keys);
         self.entries.insert(keys, hit.clone());
         hit
     }
@@ -107,6 +120,12 @@ pub(super) struct NpcState {
 }
 
 impl NpcState {
+    pub(super) fn has_active_speakers(&self) -> bool {
+        self.speakers
+            .values()
+            .any(|speaker| speaker.playback.as_ref().is_some_and(|p| p.track.is_some()))
+    }
+
     pub(super) fn clear(&mut self) {
         self.speakers.clear();
         self.los_cache.clear();
@@ -141,10 +160,12 @@ impl NpcState {
             source,
             playback: None,
             seen: true,
+            last_history_key: None,
         });
         if speaker.source != source {
             speaker.source = source;
             speaker.playback = None;
+            speaker.last_history_key = None;
         }
         speaker.seen = true;
     }
@@ -161,6 +182,7 @@ struct Speaker {
     source: Source,
     playback: Option<Playback>,
     seen: bool,
+    last_history_key: Option<(u64, u64, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -255,10 +277,14 @@ impl Speaker {
         }
     }
 
-    fn cue<'a>(&'a self, index: &'a NpcIndex, now: Instant) -> Option<&'a SubtitleCue> {
+    fn cue_with_index<'a>(
+        &'a self,
+        index: &'a NpcIndex,
+        now: Instant,
+    ) -> Option<(usize, &'a SubtitleCue)> {
         let playing = self.playback.as_ref()?;
         match playing.track.as_ref()? {
-            Track::Npc(_, i) => index.cue_at(
+            Track::Npc(_, i) => index.cue_with_index_at(
                 index.tracks.get(*i)?,
                 now.saturating_duration_since(playing.start).as_secs_f32(),
             ),
@@ -271,10 +297,16 @@ impl Speaker {
                 track
                     .cues
                     .iter()
+                    .enumerate()
                     .rev()
-                    .find(|cue| cue.start_sec <= elapsed && elapsed < cue.end_sec)
+                    .find(|(_, cue)| cue.start_sec <= elapsed && elapsed < cue.end_sec)
             }
         }
+    }
+
+    #[cfg(test)]
+    fn cue<'a>(&'a self, index: &'a NpcIndex, now: Instant) -> Option<&'a SubtitleCue> {
+        self.cue_with_index(index, now).map(|(_, cue)| cue)
     }
 }
 
@@ -299,19 +331,77 @@ fn distance(a: ScrVector3, b: ScrVector3) -> f32 {
     distance_sq(a, b).sqrt()
 }
 
+/// Check whether the player's torso/head capsule sits between the active camera and a speaker's head.
+/// Zero extra native calls; reuses already-fetched camera, player, and speaker bone positions.
+pub(super) fn player_blocks_camera_to_head(
+    cam: ScrVector3,
+    player_pos: ScrVector3,
+    head: ScrVector3,
+) -> bool {
+    if ![
+        cam.x,
+        cam.y,
+        cam.z,
+        player_pos.x,
+        player_pos.y,
+        player_pos.z,
+        head.x,
+        head.y,
+        head.z,
+    ]
+    .iter()
+    .all(|v| v.is_finite())
+    {
+        return false;
+    }
+    // Never treat first-person camera inside the player's head as blocked.
+    let cam_to_player_sq = distance_sq(cam, player_pos);
+    if cam_to_player_sq < FIRST_PERSON_CAM_DIST_M * FIRST_PERSON_CAM_DIST_M {
+        return false;
+    }
+    let rx = head.x - cam.x;
+    let ry = head.y - cam.y;
+    let rz = head.z - cam.z;
+    let seg_len_sq = rx * rx + ry * ry + rz * rz;
+    if seg_len_sq < 1e-4 {
+        return false;
+    }
+    let t =
+        (((player_pos.x - cam.x) * rx + (player_pos.y - cam.y) * ry + (player_pos.z - cam.z) * rz)
+            / seg_len_sq)
+            .clamp(0.0, 1.0);
+    // Player must lie strictly between the camera and the speaker.
+    if !(0.08..=0.94).contains(&t) {
+        return false;
+    }
+    let seg_len = seg_len_sq.sqrt();
+    if seg_len <= cam_to_player_sq.sqrt() + 0.45 {
+        return false;
+    }
+    let cx = cam.x + rx * t;
+    let cy = cam.y + ry * t;
+    let cz = cam.z + rz * t;
+    let clamped_z = cz.clamp(
+        player_pos.z + PLAYER_BODY_BOTTOM_Z_OFFSET,
+        player_pos.z + PLAYER_BODY_TOP_Z_OFFSET,
+    );
+    let dx = cx - player_pos.x;
+    let dy = cy - player_pos.y;
+    let dz = cz - clamped_z;
+    dx * dx + dy * dy + dz * dz <= PLAYER_OCCLUSION_RADIUS_M * PLAYER_OCCLUSION_RADIUS_M
+}
+
 impl LiveProbeEngine {
     fn resolve_ped(&self, ped: Ped) -> Option<usize> {
-        let resolve: extern "C" fn(*const Entity) -> *mut core::ffi::c_void =
-            unsafe { core::mem::transmute(self.anchors.fn_resolve_ped_handle?) };
-        let cped = resolve(&ped) as usize;
+        let addr = self.anchors.fn_resolve_ped_handle?;
+        let cped = unsafe { safe_call_ptr1(addr, std::ptr::addr_of!(ped) as usize) }?;
         is_readable(cped, 0xa0).then_some(cped)
     }
 
     fn speech_source(&self, cped: usize, ped: Option<Ped>) -> Option<Source> {
         let audio_id = read_copy::<u32>(cped.checked_add(0x9c)?)?;
-        let get_speech: unsafe extern "C" fn(u32) -> *mut core::ffi::c_void =
-            unsafe { core::mem::transmute(self.anchors.fn_get_speech_audio_entity?) };
-        let speech = unsafe { get_speech(audio_id) } as usize;
+        let addr = self.anchors.fn_get_speech_audio_entity?;
+        let speech = unsafe { safe_call_u32_ptr(addr, audio_id) }?;
         (is_readable(speech, 0x60) && running(speech)).then_some(Source {
             audio_id,
             speech,
@@ -444,6 +534,8 @@ impl LiveProbeEngine {
         player: Ped,
         player_pos: ScrVector3,
         cfg: &NpcOverheadConfig,
+        want_overhead: bool,
+        want_history: bool,
         now: Instant,
     ) {
         let peds = self.nearby_peds(player);
@@ -451,7 +543,12 @@ impl LiveProbeEngine {
         if peds.is_empty() {
             return;
         }
-        let max_dist_sq = (cfg.max_distance_m + LOS_DISTANCE_MARGIN_M).powi(2);
+        let max_dist = if want_history {
+            cfg.max_distance_m.max(22.0)
+        } else {
+            cfg.max_distance_m
+        };
+        let max_dist_sq = (max_dist + LOS_DISTANCE_MARGIN_M).powi(2);
         let start = self.npc.los_cursor % peds.len();
         let mut los_checks_used = 0usize;
         for offset in 0..peds.len() {
@@ -463,28 +560,23 @@ impl LiveProbeEngine {
             let Some(source) = self.speech_source(cped, Some(ped)) else {
                 continue;
             };
-            if cfg.require_line_of_sight {
-                if let Some(ped_pos) = natives::get_entity_coords(ped, true) {
-                    if distance_sq(player_pos, ped_pos) > max_dist_sq {
-                        continue;
-                    }
-                }
-                if let Some(clear) = self.npc.cached_los(cped, now) {
-                    if !clear {
-                        continue;
-                    }
-                } else if los_checks_used < MAX_LOS_CHECKS_PER_TICK {
-                    los_checks_used += 1;
-                    let clear = natives::has_entity_clear_los_to_entity(player, ped, 1);
-                    self.npc.record_los(cped, clear, now);
-                    self.npc.los_cursor = (idx + 1) % peds.len();
-                    if !clear {
-                        continue;
-                    }
-                } else if !self.npc.speakers.contains_key(&cped) {
+            if let Some(ped_pos) = natives::get_entity_coords(ped, true) {
+                if distance_sq(player_pos, ped_pos) > max_dist_sq {
                     continue;
                 }
             }
+            if want_overhead
+                && cfg.require_line_of_sight
+                && self.npc.cached_los(cped, now).is_none()
+                && los_checks_used < MAX_LOS_CHECKS_PER_TICK
+            {
+                los_checks_used += 1;
+                let clear = natives::has_entity_clear_los_to_entity(player, ped, 1);
+                self.npc.record_los(cped, clear, now);
+                self.npc.los_cursor = (idx + 1) % peds.len();
+            }
+            // Always remember nearby speakers so Dialogue History captures chatter even behind obstacles.
+            // LOS filtering is applied later in overhead caption projection only.
             self.npc.remember(cped, source);
         }
     }
@@ -529,13 +621,15 @@ fn fold_entity_id(cped: usize) -> u32 {
 }
 
 impl LiveProbeEngine {
-    fn head_position(&self, cped: usize, ped: Option<Ped>) -> Option<ScrVector3> {
+    fn head_position(&self, cped: usize, ped: Option<Ped>, verify_ped: bool) -> Option<ScrVector3> {
         let bone = self
             .head_bone_idx
             .unwrap_or(VERIFIED_SKEL_HEAD_BONE_IDX as i32);
-        if let Some(ped) = ped {
-            if self.resolve_ped(ped) != Some(cped) {
-                return None;
+        if verify_ped {
+            if let Some(ped) = ped {
+                if self.resolve_ped(ped) != Some(cped) {
+                    return None;
+                }
             }
         }
         if let Some([x, y, z]) = unsafe { self.get_cped_bone_world_pos(cped, bone as u32) } {
@@ -550,15 +644,18 @@ impl LiveProbeEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn project_speaker(
         &self,
         cped: usize,
         ped: Option<Ped>,
+        verify_ped: bool,
         cue: &SubtitleCue,
         cam: ScrVector3,
+        player_pos: ScrVector3,
         cfg: &NpcOverheadConfig,
     ) -> Option<OverheadCaption> {
-        let mut head = self.head_position(cped, ped)?;
+        let mut head = self.head_position(cped, ped, verify_ped)?;
         head.z += cfg.head_z_offset_m;
         let dist = distance(head, cam);
         if !dist.is_finite() || dist > cfg.max_distance_m {
@@ -569,13 +666,19 @@ impl LiveProbeEngine {
             return None;
         }
         let fade_start = cfg.fade_start_distance_m.clamp(0.0, cfg.max_distance_m);
-        let alpha = if dist <= fade_start {
+        let mut alpha = if dist <= fade_start {
             1.0
         } else {
             ((cfg.max_distance_m - dist) / (cfg.max_distance_m - fade_start)).clamp(0.0, 1.0)
         };
         if alpha <= 0.0 {
             return None;
+        }
+        if cfg.blocked_opacity < 0.999 && player_blocks_camera_to_head(cam, player_pos, head) {
+            alpha *= cfg.blocked_opacity.clamp(0.0, 1.0);
+            if alpha <= 0.001 {
+                return None;
+            }
         }
         Some(OverheadCaption {
             entity_id: fold_entity_id(cped),
@@ -585,7 +688,6 @@ impl LiveProbeEngine {
             distance_scale: (1.0 - (dist / cfg.max_distance_m) * 0.35).clamp(0.65, 1.0),
             alpha,
             source: cue.source.clone(),
-            translated: cue.translated.clone(),
         })
     }
 
@@ -603,12 +705,13 @@ impl LiveProbeEngine {
             self.inspect_speech_queue(db, force_dump);
         }
         let settings = &cfg.npc;
+        let want_overhead = settings.display != ChannelDisplayMode::Off
+            && settings.max_simultaneous > 0
+            && settings.max_distance_m.is_finite()
+            && settings.max_distance_m > 0.0;
+        let want_history = cfg.history.enabled;
         let Some(db) = db.filter(|db| {
-            (!db.npc.tracks.is_empty() || db.police.loaded)
-                && settings.display != ChannelDisplayMode::Off
-                && settings.max_simultaneous > 0
-                && settings.max_distance_m.is_finite()
-                && settings.max_distance_m > 0.0
+            (!db.npc.tracks.is_empty() || db.police.loaded) && (want_overhead || want_history)
         }) else {
             self.npc.clear();
             self.perf_last_ped_hits = 0;
@@ -636,6 +739,7 @@ impl LiveProbeEngine {
             .is_some_and(|prev| distance(prev, pos) > 50.0)
         {
             self.npc.clear();
+            self.pending_scene_break = true;
         }
         self.npc.last_player_pos = Some(pos);
         let now = Instant::now();
@@ -644,7 +748,7 @@ impl LiveProbeEngine {
             for speaker in self.npc.speakers.values_mut() {
                 speaker.seen = false;
             }
-            self.discover_nearby(player, pos, settings, now);
+            self.discover_nearby(player, pos, settings, want_overhead, want_history, now);
             if force_dump {
                 self.inspect_ped_speech(player, "player", &db.npc);
                 if let Some(ped) = self.nearby_peds(player).into_iter().next() {
@@ -656,11 +760,12 @@ impl LiveProbeEngine {
         let mut camera = None;
         let mut speakers = std::mem::take(&mut self.npc.speakers);
         let mut lookup_cache = std::mem::take(&mut self.npc.lookup_cache);
+        let mut emitted = Vec::new();
         speakers.retain(|&cped, speaker| {
             if !speaker.seen {
                 return false;
             }
-            if !slow_due {
+            let verified_this_tick = if !slow_due {
                 if speaker.playback.as_ref().is_none_or(|p| p.track.is_none()) {
                     return true;
                 }
@@ -674,24 +779,105 @@ impl LiveProbeEngine {
                 {
                     return false;
                 }
-            }
+                true
+            } else {
+                // `discover_nearby` already resolved and inserted every seen speaker this tick.
+                true
+            };
             let Some(speech) = self.read_active_speech_info(speaker.source.speech) else {
                 return false;
             };
             speaker.update(speech, db, &mut lookup_cache, now, |hit| {
                 self.log_match(speech, &db.npc, hit, diagnostic)
             });
-            if let Some(cue) = speaker.cue(&db.npc, now) {
-                let cam = *camera
-                    .get_or_insert_with(|| natives::get_final_rendered_cam_coord().unwrap_or(pos));
-                if let Some(caption) =
-                    self.project_speaker(cped, speaker.source.ped, cue, cam, settings)
-                {
-                    snapshot.overhead_captions.push(caption);
+            if let Some((cue_idx, cue)) = speaker.cue_with_index(&db.npc, now) {
+                let mut pending_hkey = None;
+                if want_history {
+                    if let Some(playing) = speaker.playback.as_ref() {
+                        if let Some(track) = playing.track.as_ref() {
+                            let (track_id, original_name, role_hint, is_officer, topics) =
+                                match track {
+                                    Track::Npc(_, i) => {
+                                        let tr = &db.npc.tracks[*i];
+                                        (
+                                            tr.audio_id.as_str(),
+                                            tr.original_name.as_str(),
+                                            tr.speaker_role_hint(),
+                                            false,
+                                            db.npc.topics_for_context(playing.keys.context),
+                                        )
+                                    }
+                                    Track::Officer(tr) => (
+                                        tr.id.as_str(),
+                                        "",
+                                        Some("Officer"),
+                                        true,
+                                        &[][..],
+                                    ),
+                                };
+                            let hkey = (
+                                playing.id.handle,
+                                super::fnv1a_str(track_id),
+                                cue_idx,
+                            );
+                            if speaker.last_history_key != Some(hkey) {
+                                pending_hkey = Some(hkey);
+                                let world_pos = self
+                                    .head_position(cped, speaker.source.ped, !verified_this_tick)
+                                    .map(|p| [p.x, p.y, p.z]);
+                                let voice_hash = if valid_wave(playing.keys.voice1) {
+                                    playing.keys.voice1
+                                } else {
+                                    playing.keys.voice0
+                                };
+                                emitted.push(SpeechObservation {
+                                    channel: HistoryChannel::Street,
+                                    cped,
+                                    audio_id: speaker.source.audio_id,
+                                    voice_hash,
+                                    track_id: track_id.to_owned(),
+                                    instance_handle: playing.id.handle,
+                                    cue_idx,
+                                    text: cue.source.clone(),
+                                    world_pos,
+                                    original_name: original_name.to_owned(),
+                                    role_hint,
+                                    topics: topics.to_vec(),
+                                    station_name: None,
+                                    program_name: None,
+                                    is_officer,
+                                });
+                            }
+                        }
+                    }
+                }
+                let los_ok =
+                    !settings.require_line_of_sight || self.npc.cached_los(cped, now) == Some(true);
+                if want_overhead && los_ok {
+                    let cam = *camera.get_or_insert_with(|| {
+                        natives::get_final_rendered_cam_coord().unwrap_or(pos)
+                    });
+                    if let Some(caption) = self.project_speaker(
+                        cped,
+                        speaker.source.ped,
+                        !verified_this_tick,
+                        cue,
+                        cam,
+                        pos,
+                        settings,
+                    ) {
+                        snapshot.overhead_captions.push(caption);
+                    }
+                }
+                if let Some(hkey) = pending_hkey {
+                    speaker.last_history_key = Some(hkey);
                 }
             }
             true
         });
+        if !emitted.is_empty() {
+            self.pending_history.extend(emitted);
+        }
         self.npc.lookup_cache = lookup_cache;
         self.npc.speakers = speakers;
         let captions = &mut snapshot.overhead_captions;
@@ -841,9 +1027,7 @@ impl LiveProbeEngine {
         {
             return None;
         }
-        let get_skel: unsafe extern "C" fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void =
-            core::mem::transmute(get_skel_addr);
-        let skel = get_skel(cped as *mut core::ffi::c_void) as usize;
+        let skel = safe_call_ptr1(get_skel_addr, cped)?;
         if skel < 0x1_0000_0000 || !is_readable(skel + 0x1D4, 4) {
             return None;
         }
@@ -851,9 +1035,10 @@ impl LiveProbeEngine {
         if bone_idx >= bone_count {
             return None;
         }
-        let get_bone_pos: GetBoneWorldPosFn = core::mem::transmute(fn_bone_addr);
         let mut out = AlignedVec4::default();
-        get_bone_pos(skel as *mut core::ffi::c_void, &mut out, bone_idx);
+        if !safe_call_bone_pos(fn_bone_addr, skel, &mut out.0, bone_idx) {
+            return None;
+        }
         let [x, y, z, _] = out.0;
         if x.is_finite() && y.is_finite() && z.is_finite() && (x != 0.0 || y != 0.0 || z != 0.0) {
             Some([x, y, z])

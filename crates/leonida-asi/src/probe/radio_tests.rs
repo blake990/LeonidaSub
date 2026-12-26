@@ -69,7 +69,6 @@ impl Radio {
             start_sec: 0.0,
             end_sec: 60.0,
             source: "Coast".into(),
-            translated: "海岸".into(),
             speaker: None,
         };
         db.music.by_game_recording_hash.insert(MUSIC, 0);
@@ -242,7 +241,7 @@ fn equal_length_bulletins_follow_the_entry_even_when_the_stream_is_reused() {
     let mut r = Radio::new();
     for (idx, label) in ["North", "Central", "South"].into_iter().enumerate() {
         let mut track = r.db.radio.tracks[0].clone();
-        track.cues[0].translated = label.into();
+        track.cues[0].source = label.into();
         r.db.radio.tracks.push(track);
         r.db.radio
             .by_recording
@@ -251,7 +250,7 @@ fn equal_length_bulletins_follow_the_entry_even_when_the_stream_is_reused() {
     r.db.radio.by_unique_dur_bucket.insert(1200, None);
     for (key, label) in [(101u32, "North"), (102, "Central"), (103, "South")] {
         r.memory.put(ENTRY + 8, key.to_le_bytes());
-        assert_eq!(r.poll(false).radio_caption.translated, label);
+        assert_eq!(r.poll(false).radio_caption.source, label);
     }
     r.memory.put(ENTRY + 8, 104u32.to_le_bytes());
     assert!(!r.poll(false).radio_caption.visible);
@@ -292,31 +291,29 @@ fn known_program_waits_for_matching_duration_and_never_borrows_the_previous_stre
 #[ignore = "set LEONIDASUB_TEST_DB_DIR after running index-radio"]
 fn replay_indexed_radio_cues_on_a_reused_slot() {
     let root = PathBuf::from(std::env::var_os("LEONIDASUB_TEST_DB_DIR").unwrap());
-    for lang in ["zh-Hans", "zh-Hant"] {
-        let mut r = Radio::new();
-        r.db.radio = leonida_db::RadioIndex::load(&root.join("radio"), lang).unwrap();
-        r.db.music = leonida_db::MusicIndex::load(&root.join("music"), lang).unwrap();
-        assert!(!r.db.radio.by_recording.is_empty());
-        let mut checked = 0;
-        for (entry, (idx, ms)) in r.db.radio.by_recording.clone() {
-            assert!(!r.db.radio.tracks[idx].cues.is_empty());
-            r.memory.put(ENTRY + 8, entry.to_le_bytes());
-            r.memory
-                .put(SLOT + 0x350, (f64::from(ms) / 1000.0).to_le_bytes());
-            for cue in r.db.radio.tracks[idx].cues.clone() {
-                let pos = (cue.start_sec + cue.end_sec.min(ms as f32 / 1000.0)) / 2.0;
-                r.memory.put(NOW, (10.0 + f64::from(pos)).to_le_bytes());
-                let snap = r.poll(false);
-                assert_eq!(r.engine.active_radio.as_ref().map(|m| m.0), Some(idx));
-                assert!(snap.radio_caption.visible && !snap.lyrics.visible);
-                assert!(snap.radio_caption.translated == cue.translated);
-                checked += 1;
-            }
+    let mut r = Radio::new();
+    r.db.radio = leonida_db::RadioIndex::load(&root.join("radio"), "zh-Hans").unwrap();
+    r.db.music = leonida_db::MusicIndex::load(&root.join("music"), "zh-Hans").unwrap();
+    assert!(!r.db.radio.by_recording.is_empty());
+    let mut checked = 0;
+    for (entry, (idx, ms)) in r.db.radio.by_recording.clone() {
+        assert!(!r.db.radio.tracks[idx].cues.is_empty());
+        r.memory.put(ENTRY + 8, entry.to_le_bytes());
+        r.memory
+            .put(SLOT + 0x350, (f64::from(ms) / 1000.0).to_le_bytes());
+        for cue in r.db.radio.tracks[idx].cues.clone() {
+            let pos = (cue.start_sec + cue.end_sec.min(ms as f32 / 1000.0)) / 2.0;
+            r.memory.put(NOW, (10.0 + f64::from(pos)).to_le_bytes());
+            let snap = r.poll(false);
+            assert_eq!(r.engine.active_radio.as_ref().map(|m| m.0), Some(idx));
+            assert!(snap.radio_caption.visible && !snap.lyrics.visible);
+            assert!(snap.radio_caption.source == cue.source);
+            checked += 1;
         }
-        assert!(checked > 0);
-        eprintln!(
-            "{lang}: {checked} cues on {} programs",
-            r.db.radio.by_recording.len()
-        );
     }
+    assert!(checked > 0);
+    eprintln!(
+        "{checked} cues on {} programs",
+        r.db.radio.by_recording.len()
+    );
 }

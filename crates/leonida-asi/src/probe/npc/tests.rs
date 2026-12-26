@@ -39,7 +39,6 @@ fn index() -> SubtitleDatabase {
                 start_sec: a,
                 end_sec: b,
                 source: format!("{name}-{suffix}"),
-                translated: String::new(),
                 speaker: None,
             });
         }
@@ -106,6 +105,7 @@ fn speaker() -> Speaker {
         },
         playback: None,
         seen: true,
+        last_history_key: None,
     }
 }
 
@@ -228,7 +228,6 @@ fn officer_fallback_needs_live_audio_and_never_replaces_an_exact_npc() {
         duration_sec: 2.2,
         cues: vec![SubtitleCue {
             source: "Officer".into(),
-            translated: String::new(),
             speaker: None,
             start_sec: 0.0,
             end_sec: 2.2,
@@ -293,9 +292,9 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
     use leonida_core::PoliceCaptionTrigger::*;
     for (mode, trigger) in [
         (ChannelDisplayMode::Off, Always),
-        (ChannelDisplayMode::TargetOnly, WantedOnly),
-        (ChannelDisplayMode::TargetOnly, Always),
-        (ChannelDisplayMode::TargetOnly, Auto),
+        (ChannelDisplayMode::On, WantedOnly),
+        (ChannelDisplayMode::On, Always),
+        (ChannelDisplayMode::On, Auto),
     ] {
         let mut engine = LiveProbeEngine::new(
             ResolvedAnchors {
@@ -307,7 +306,7 @@ fn scanner_claims_registered_speech_even_when_captions_are_filtered() {
         let mut cfg = LeonidaConfig::default();
         cfg.police.display = mode;
         cfg.police.caption_trigger = trigger;
-        cfg.npc.display = ChannelDisplayMode::TargetOnly;
+        cfg.npc.display = ChannelDisplayMode::On;
         assert!(engine.read_speech(p).is_some());
         engine.poll_police_scanner(
             Ped::NONE,
@@ -333,8 +332,8 @@ fn no_active_channel_or_no_database_drops_all_speakers() {
     let mut snapshot = HudSnapshot::default();
     for (mode, max_speakers, db) in [
         (ChannelDisplayMode::Off, 1, Some(&db)),
-        (ChannelDisplayMode::TargetOnly, 0, Some(&db)),
-        (ChannelDisplayMode::TargetOnly, 1, None),
+        (ChannelDisplayMode::On, 0, Some(&db)),
+        (ChannelDisplayMode::On, 1, None),
     ] {
         engine.npc.remember(77, speaker().source);
         engine.npc.last_player_pos = Some(ScrVector3::new(1.0, 1.0, 1.0));
@@ -496,4 +495,56 @@ fn los_cache_respects_ttl_and_clear() {
 
     state.clear();
     assert_eq!(state.cached_los(0x1000, t0), None);
+}
+
+#[test]
+fn player_occlusion_detects_player_between_camera_and_speaker() {
+    let cam = ScrVector3::new(0.0, 0.0, 1.5);
+    let player_between = ScrVector3::new(0.0, 3.0, 1.0);
+    let speaker_behind = ScrVector3::new(0.0, 8.0, 1.6);
+    assert!(player_blocks_camera_to_head(
+        cam,
+        player_between,
+        speaker_behind
+    ));
+
+    // Player standing off to the side does not occlude.
+    let player_side = ScrVector3::new(1.5, 3.0, 1.0);
+    assert!(!player_blocks_camera_to_head(
+        cam,
+        player_side,
+        speaker_behind
+    ));
+
+    // Speaker closer than the player is not occluded.
+    let speaker_in_front = ScrVector3::new(0.0, 2.0, 1.6);
+    assert!(!player_blocks_camera_to_head(
+        cam,
+        player_between,
+        speaker_in_front
+    ));
+
+    // First-person camera inside player's head never occludes.
+    let fp_cam = ScrVector3::new(0.0, 3.0, 1.6);
+    assert!(!player_blocks_camera_to_head(
+        fp_cam,
+        player_between,
+        speaker_behind
+    ));
+
+    // Very high speaker above player's head is not occluded.
+    let high_speaker = ScrVector3::new(0.0, 8.0, 6.0);
+    assert!(!player_blocks_camera_to_head(
+        cam,
+        player_between,
+        high_speaker
+    ));
+
+    // Speaker beside the player's shoulder (like Test Text.mp4 at 0:09) is NOT occluded.
+    let shoulder_speaker = ScrVector3::new(-1.1, 8.0, 1.6);
+    assert!(!player_blocks_camera_to_head(
+        cam,
+        player_between,
+        shoulder_speaker
+    ));
 }

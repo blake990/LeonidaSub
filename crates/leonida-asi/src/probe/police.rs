@@ -1,14 +1,14 @@
 use super::audio::SpeechSound;
 use super::{
-    is_readable, natives, read_copy, read_ptr, Entity, HudSnapshot, LeonidaConfig, LiveProbeEngine,
-    Ped, SubtitleDatabase,
+    is_readable, natives, read_copy, read_ptr, HudSnapshot, LeonidaConfig, LiveProbeEngine, Ped,
+    SubtitleDatabase,
 };
+use leonida_core::history::{HistoryChannel, SpeechObservation};
 use leonida_core::{ChannelDisplayMode, PoliceCaptionTrigger, SubtitleCue};
-use leonida_db::PoliceDispatchFsm;
+use leonida_db::{PoliceDispatchFsm, PoliceTrack};
+use leonida_vicehook::memory::{read_bytes_seh, safe_call_ptr1, safe_call_ptr_i32};
 use rustc_hash::FxHashMap;
-use std::ffi::c_void;
 use std::time::{Duration, Instant};
-use windows::Win32::System::{Diagnostics::Debug::ReadProcessMemory, Threading::GetCurrentProcess};
 
 #[cfg(test)]
 mod clock_tests;
@@ -127,6 +127,8 @@ enum Lookup {
     Pending,
     Miss(Source, Option<u32>, u32, [u32; 2]),
     Loaded {
+        track_id: String,
+        is_dispatch: bool,
         annotation: Option<String>,
         cues: Vec<SubtitleCue>,
         duration_sec: f32,
@@ -135,19 +137,20 @@ enum Lookup {
 }
 
 impl Playing {
-    fn publish_caption(&self, fsm: &mut PoliceDispatchFsm) {
+    fn active_cue(&self) -> Option<(&SubtitleCue, f32)> {
         let Lookup::Loaded { cues, .. } = &self.lookup else {
-            return;
+            return None;
         };
-        let Some(elapsed) = self.elapsed_sec else {
-            return;
-        };
-        let cue = cues.iter().rev().find_map(|cue| {
+        let elapsed = self.elapsed_sec?;
+        cues.iter().rev().find_map(|cue| {
             let remaining = (cue.end_sec - elapsed).min(self.remaining_sec);
             (cue.start_sec <= elapsed && remaining > 0.0).then_some((cue, remaining))
-        });
-        if let Some((cue, remaining)) = cue {
-            fsm.set_caption(&cue.source, &cue.translated, remaining);
+        })
+    }
+
+    fn publish_caption(&self, fsm: &mut PoliceDispatchFsm) {
+        if let Some((cue, remaining)) = self.active_cue() {
+            fsm.set_caption(&cue.source, remaining);
         } else {
             fsm.clear_caption();
         }
@@ -226,18 +229,12 @@ impl OneShotList {
         }
         // The scanner can reallocate the table after VirtualQuery or swap the last entry into a hole.
         let mut entries = vec![[0usize; 3]; count];
-        let mut copied = 0;
-        unsafe {
-            ReadProcessMemory(
-                GetCurrentProcess(),
-                self.data as *const c_void,
-                entries.as_mut_ptr().cast(),
-                bytes,
-                Some(&mut copied),
-            )
+        let dst =
+            unsafe { std::slice::from_raw_parts_mut(entries.as_mut_ptr().cast::<u8>(), bytes) };
+        if !read_bytes_seh(self.data, dst) {
+            return None;
         }
-        .ok()?;
-        (copied == bytes).then_some(entries)
+        Some(entries)
     }
 }
 
@@ -245,21 +242,26 @@ impl LiveProbeEngine {
     pub(super) fn reset_police(&mut self) {
         self.police_fsm.clear();
         self.police_fsm.set_wanted_level(0);
+        self.last_police_fsm_version = None;
         self.last_wanted_level = 0;
         self.last_wanted_poll = Instant::now() - Duration::from_secs(1);
         self.police_playback = Playback::default();
     }
 
     fn scanner_player(&mut self, player: Ped, force: bool) -> (u8, usize) {
-        let ped = self.anchors.fn_resolve_ped_handle.map_or(0, |address| {
-            let resolve: extern "C" fn(*const Entity) -> *mut c_void =
-                unsafe { std::mem::transmute(address) };
-            resolve(&player) as usize
-        });
-        if let Some(address) = self.anchors.fn_get_ped_wanted_level.filter(|_| ped != 0) {
-            let wanted: unsafe extern "C" fn(*mut c_void) -> i32 =
-                unsafe { std::mem::transmute(address) };
-            let level = unsafe { wanted(ped as *mut c_void) };
+        let ped = self
+            .anchors
+            .fn_resolve_ped_handle
+            .and_then(|address| unsafe {
+                safe_call_ptr1(address, std::ptr::addr_of!(player) as usize)
+            })
+            .unwrap_or(0);
+        if let Some(level) = self
+            .anchors
+            .fn_get_ped_wanted_level
+            .filter(|_| ped != 0)
+            .and_then(|address| unsafe { safe_call_ptr_i32(address, ped) })
+        {
             if (0..=6).contains(&level) {
                 return (level as u8, ped);
             }
@@ -531,12 +533,15 @@ impl LiveProbeEngine {
         let previous = self.last_wanted_level;
         let (wanted, player_ptr) = self.scanner_player(player, force_dump);
         self.last_wanted_level = wanted as i32;
-        self.police_fsm.set_config(cfg.police.clone());
+        if self.last_police_cfg.as_ref() != Some(&cfg.police) {
+            self.police_fsm.set_config(cfg.police.clone());
+            self.last_police_cfg = Some(cfg.police.clone());
+        }
         self.police_fsm.set_wanted_level(wanted);
         self.police_fsm.tick(dt_sec);
         let library = db.filter(|db| db.police.loaded);
         let enabled = cfg.police.display != ChannelDisplayMode::Off || force_dump;
-        let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off;
+        let polling = enabled || cfg.npc.display != ChannelDisplayMode::Off || cfg.history.enabled;
         let trigger = cfg.police.caption_trigger;
         let reception = if enabled {
             scanner_receiver(&self.anchors, player_ptr)
@@ -684,10 +689,12 @@ impl LiveProbeEngine {
                     continue;
                 }
                 let track = match clip.source {
-                    Source::Phrase => db.police.resolve_dispatch(wave, clip.duration_ms),
+                    Source::Phrase => db
+                        .police
+                        .resolve_dispatch_nonblocking(wave, clip.duration_ms),
                     Source::Scanner | Source::OneShot | Source::SpeechPool => db
                         .police
-                        .resolve_one_shot(
+                        .resolve_one_shot_nonblocking(
                             &db.npc,
                             clip.container,
                             clip.voices,
@@ -698,6 +705,10 @@ impl LiveProbeEngine {
                 };
                 let miss = Lookup::Miss(clip.source, clip.duration_ms, clip.container, clip.voices);
                 let Some(mut track) = track else {
+                    if db.police.has_pending_lookups() {
+                        // Background SQLite worker is still resolving this track; retry next tick.
+                        continue;
+                    }
                     if force_dump
                         || cfg.general.probe_mode
                         || matches!(playing.lookup, Lookup::Pending)
@@ -710,9 +721,7 @@ impl LiveProbeEngine {
                     playing.lookup = miss;
                     continue;
                 };
-                track
-                    .cues
-                    .retain(|c| !c.source.trim().is_empty() || !c.translated.trim().is_empty());
+                track.cues.retain(|c| !c.source.trim().is_empty());
                 if track.cues.is_empty() && track.ui_annotation.is_none() {
                     playing.lookup = miss;
                     continue;
@@ -731,7 +740,10 @@ impl LiveProbeEngine {
                     "[M3_HIT] W={wanted} via={:?} wave={wave:08X} id={} t={:.2}/{:.2} caption={} metadata={} sound_ms={}",
                     clip.source, track.id, elapsed, duration, !track.cues.is_empty(), track.ui_annotation.is_some(), clip.duration_ms.unwrap_or_default()
                 ));
+                let is_dispatch = track.is_dispatch();
                 playing.lookup = Lookup::Loaded {
+                    track_id: track.id,
+                    is_dispatch,
                     annotation: track.ui_annotation,
                     cues: track.cues,
                     duration_sec: duration,
@@ -755,7 +767,7 @@ impl LiveProbeEngine {
             }
             if wanted > 0 {
                 if let Some(report) = annotation.take() {
-                    self.police_fsm.apply_annotation(&report, None, None, 0.0);
+                    self.police_fsm.apply_annotation(&report, None, 0.0);
                 }
             }
             let stopped = loaded && last == Some(elapsed) && !resuming;
@@ -772,6 +784,43 @@ impl LiveProbeEngine {
             *selected = Some(id);
             if let Some(playing) = active.get(&id) {
                 playing.publish_caption(&mut self.police_fsm);
+                if cfg.history.enabled {
+                    if let (
+                        Some((cue, _)),
+                        Lookup::Loaded {
+                            track_id,
+                            is_dispatch,
+                            ..
+                        },
+                    ) = (playing.active_cue(), &playing.lookup)
+                    {
+                        let key = (id.active, id.player, id.stream, cue.start_sec.to_bits());
+                        if self.last_police_history_key != Some(key) {
+                            self.last_police_history_key = Some(key);
+                            let label = PoliceTrack::speaker_label_from_parts(
+                                *is_dispatch,
+                                cue.speaker.as_deref(),
+                            );
+                            self.pending_history.push(SpeechObservation {
+                                channel: HistoryChannel::Police,
+                                cped: id.active,
+                                audio_id: id.stream,
+                                voice_hash: 0,
+                                track_id: track_id.clone(),
+                                instance_handle: playing.handle.unwrap_or(0),
+                                cue_idx: cue.start_sec.to_bits() as usize,
+                                text: cue.source.clone(),
+                                world_pos: None,
+                                original_name: String::new(),
+                                role_hint: Some(label),
+                                topics: Vec::new(),
+                                station_name: None,
+                                program_name: None,
+                                is_officer: true,
+                            });
+                        }
+                    }
+                }
             }
         } else if selected.is_some_and(|id| active.get(&id).is_none_or(|p| p.remaining_sec == 0.0))
         {
@@ -779,7 +828,11 @@ impl LiveProbeEngine {
             self.police_fsm.clear_caption();
         }
 
-        snapshot.police = self.police_fsm.snapshot();
+        let fsm_version = self.police_fsm.version();
+        if self.last_police_fsm_version != Some(fsm_version) || self.police_fsm.is_active() {
+            snapshot.police = self.police_fsm.snapshot();
+            self.last_police_fsm_version = Some(fsm_version);
+        }
         let hud = &snapshot.police;
         let status = Status {
             wanted,

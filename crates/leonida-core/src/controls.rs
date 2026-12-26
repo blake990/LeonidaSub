@@ -9,18 +9,16 @@ pub const ALT: u8 = 4;
 pub enum Action {
     Panel,
     Toggle,
-    Bilingual,
-    Language,
+    History,
     Preview,
     Reload,
     Dump,
 }
 
-pub const ACTIONS: [Action; 7] = [
+pub const ACTIONS: [Action; 6] = [
     Action::Panel,
     Action::Toggle,
-    Action::Bilingual,
-    Action::Language,
+    Action::History,
     Action::Preview,
     Action::Reload,
     Action::Dump,
@@ -57,6 +55,7 @@ impl Chord {
             0xbc => ",",
             0xbe => ".",
             0xbf => "/",
+            0xc0 => "`",
             k @ (0x30..=0x39 | 0x41..=0x5a) => return format!("{name}{}", k as u8 as char),
             k @ 0x70..=0x87 => return format!("{name}F{}", k - 0x6f),
             k => return format!("{name}0x{k:02X}"),
@@ -77,7 +76,9 @@ impl Chord {
             return true;
         }
         match self.vk {
-            0x13 | 0x21..=0x23 | 0x7c..=0x87 | 0xba | 0xbc | 0xbe | 0xbf | 0xdc | 0xde => false,
+            0x13 | 0x21..=0x23 | 0x7c..=0x87 | 0xba | 0xbc | 0xbe | 0xbf | 0xc0 | 0xdc | 0xde => {
+                false
+            }
             0x30..=0x39 | 0x41..=0x5a => self.mods & CTRL == 0 || self.mods & ALT != 0,
             _ => true,
         }
@@ -88,9 +89,8 @@ impl HotkeysConfig {
     fn fields_mut(&mut self, action: Action) -> (&mut u32, &mut u8) {
         match action {
             Action::Panel => (&mut self.panel_vk, &mut self.panel_mods),
-            Action::Language => (&mut self.language_vk, &mut self.language_mods),
             Action::Toggle => (&mut self.toggle_overlay_vk, &mut self.toggle_overlay_mods),
-            Action::Bilingual => (&mut self.cycle_bilingual_vk, &mut self.cycle_bilingual_mods),
+            Action::History => (&mut self.history_vk, &mut self.history_mods),
             Action::Preview => (&mut self.preview_vk, &mut self.preview_mods),
             Action::Reload => (&mut self.reload_config_vk, &mut self.reload_config_mods),
             Action::Dump => (&mut self.probe_dump_vk, &mut self.probe_dump_mods),
@@ -148,7 +148,7 @@ impl HotkeysConfig {
                 continue;
             }
             // Existing profiles may deliberately use function keys outside the capture list.
-            let legacy = !matches!(action, Action::Panel | Action::Language);
+            let legacy = action != Action::Panel;
             ensure!(
                 Chord::accepts_key(key.vk)
                     && !Chord::interrupts(key.vk, key.mods & ALT != 0)
@@ -191,5 +191,22 @@ mod tests {
         assert_eq!(hotkeys.action(key(SHIFT)), None);
         assert_eq!(hotkeys.action(key(ALT | SHIFT)), Some(Action::Toggle));
         assert!(!hotkeys.bind(Action::Toggle, key(CTRL)));
+    }
+
+    #[test]
+    fn backtick_binding_and_conflicts_work() {
+        let mut hotkeys = HotkeysConfig::default();
+        assert_eq!(hotkeys.chord(Action::History).vk, 0xc0);
+        assert_eq!(hotkeys.chord(Action::History).label(), "`");
+        assert_eq!(
+            hotkeys.action(Chord { vk: 0xc0, mods: 0 }),
+            Some(Action::History)
+        );
+        // Duplicate backtick rejected on another action.
+        assert!(!hotkeys.bind(Action::Toggle, Chord { vk: 0xc0, mods: 0 }));
+        // Rebinding History to another key works and frees backtick.
+        assert!(hotkeys.bind(Action::History, Chord { vk: 0xbf, mods: 0 }));
+        assert_eq!(hotkeys.action(Chord { vk: 0xc0, mods: 0 }), None);
+        assert!(hotkeys.bind(Action::Toggle, Chord { vk: 0xc0, mods: 0 }));
     }
 }

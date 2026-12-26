@@ -29,7 +29,6 @@ pub struct SubtitleCue {
     pub start_sec: f32,
     pub end_sec: f32,
     pub source: String,
-    pub translated: String,
     pub speaker: Option<String>,
 }
 
@@ -39,7 +38,6 @@ pub struct LyricsLine {
     pub start_sec: f32,
     pub end_sec: f32,
     pub source: String,
-    pub translated: String,
     pub is_active: bool,
     /// Progress within the active line (0.0..=1.0) for optional smooth sweep/scroll.
     pub progress: f32,
@@ -66,7 +64,6 @@ pub struct RadioCaptionState {
     pub program_name: String,
     pub speaker: Option<String>,
     pub source: String,
-    pub translated: String,
     pub alpha: f32,
 }
 
@@ -86,7 +83,6 @@ pub struct OverheadCaption {
     /// Combined fade opacity (fade-in/out * distance fade) in [0.0, 1.0].
     pub alpha: f32,
     pub source: String,
-    pub translated: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -159,7 +155,6 @@ pub struct PoliceHudState {
     pub deployments: Vec<DeploymentItem>,
     pub major_event: MajorEventBanner,
     pub caption_source: String,
-    pub caption_translated: String,
     pub caption_visible: bool,
     pub card_alpha: f32,
     pub caption_alpha: f32,
@@ -195,6 +190,8 @@ impl PoliceHudState {
 pub struct HudSnapshot {
     #[serde(skip)]
     pub settings: Option<crate::panel::PanelView>,
+    #[serde(skip)]
+    pub history: Option<crate::history::HistoryPanelView>,
     /// Monotonic frame/tick counter.
     pub revision: u64,
     /// Master visibility toggle (user hotkey / pause / unfocused).

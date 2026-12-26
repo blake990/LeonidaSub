@@ -18,7 +18,6 @@ use windows::{
     core::{w, HRESULT, HSTRING, PCWSTR},
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND, LPARAM, S_FALSE, S_OK, WPARAM},
-        Globalization::{GetUserDefaultUILanguage, SetThreadUILanguage},
         System::Com::*,
         UI::{
             Controls::*,
@@ -29,44 +28,18 @@ use windows::{
     },
 };
 
-fn zh() -> bool {
-    static CHINESE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CHINESE.get_or_init(
-        || match std::env::var("LEONIDASUB_SETUP_LANGUAGE").as_deref() {
-            Ok("zh") => true,
-            Ok("en") => false,
-            _ => unsafe { GetUserDefaultUILanguage() & 0x03ff == 4 },
-        },
-    )
-}
-
-fn tr<'a>(cn: &'a str, en: &'a str) -> &'a str {
-    if zh() {
-        cn
-    } else {
-        en
-    }
-}
-
 #[derive(Default)]
 struct Progress {
     done: AtomicBool,
     message: Mutex<Option<(String, Option<usize>)>>,
 }
 
-fn status(line: &str, chinese: bool) -> Option<(String, Option<usize>)> {
-    let say = |cn: &'static str, en: &'static str| if chinese { cn } else { en };
+fn status(line: &str) -> Option<(String, Option<usize>)> {
     if line == "[verify]" {
-        return Some((
-            say("正在校验四路字幕库", "Checking all four subtitle channels").to_owned(),
-            None,
-        ));
+        return Some(("Checking all four subtitle channels".to_owned(), None));
     }
     if line.starts_with("[extract] ") {
-        return Some((
-            say("正在解压字幕库", "Extracting the subtitle library").to_owned(),
-            None,
-        ));
+        return Some(("Extracting the subtitle library".to_owned(), None));
     }
     let mut values = line
         .strip_prefix("[download] ")?
@@ -83,43 +56,21 @@ fn status(line: &str, chinese: bool) -> Option<(String, Option<usize>)> {
     }
     let percent = ready.checked_mul(100)? / total;
     let mib = |bytes: usize| bytes as f64 / 1048576.0;
-    if !chinese {
-        let mut text = format!(
-            "Preparing subtitles   {percent}%   {:.1} / {:.1} MiB",
-            mib(ready),
-            mib(total)
-        );
-        if local > 0 {
-            text.push_str(&format!("   {:.1} MiB reused", mib(local)));
-        }
-        if received > 0 {
-            text.push_str(&format!("\nAverage speed {:.2} MiB/s", mib(rate)));
-        } else if ready < total {
-            text.push_str("\nChecking local files or connecting to GitHub");
-        }
-        if retries > 0 {
-            text.push_str(&format!("   Retries {retries}"));
-        }
-        return Some((text, Some(percent)));
-    }
     let mut text = format!(
-        "正在准备字幕　{percent}%　{:.1} / {:.1} MiB",
+        "Preparing subtitles   {percent}%   {:.1} / {:.1} MiB",
         mib(ready),
         mib(total)
     );
     if local > 0 {
-        text.push_str(&format!("　已复用 {:.1} MiB", mib(local)));
+        text.push_str(&format!("   {:.1} MiB reused", mib(local)));
     }
     if received > 0 {
-        text.push_str(&format!("\n平均下载速度 {:.2} MiB/s", mib(rate)));
+        text.push_str(&format!("\nAverage speed {:.2} MiB/s", mib(rate)));
     } else if ready < total {
-        text.push_str(say(
-            "\n正在检查本地文件或连接下载源",
-            "\nChecking local files or connecting to GitHub",
-        ));
+        text.push_str("\nChecking local files or connecting to GitHub");
     }
     if retries > 0 {
-        text.push_str(&format!("　已重试 {retries} 次"));
+        text.push_str(&format!("   Retries {retries}"));
     }
     Some((text, Some(percent)))
 }
@@ -146,11 +97,7 @@ fn dialog(
         .collect::<Vec<_>>();
     let mut cfg = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
-        pszWindowTitle: if zh() {
-            w!("LeonidaSub 安装程序")
-        } else {
-            w!("LeonidaSub Setup")
-        },
+        pszWindowTitle: w!("LeonidaSub Setup"),
         pszMainInstruction: PCWSTR(title.as_ptr()),
         pszContent: PCWSTR(text.as_ptr()),
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_CAN_BE_MINIMIZED,
@@ -256,31 +203,11 @@ fn pick(title: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn error(message: &str) {
-    let english = if !zh() {
-        let hint = if message.contains("游戏") || message.contains("更新器") {
-            "Close the game and other installers, then try again."
-        } else if message.contains("下载") || message.contains("字幕") {
-            "Check free space and your connection. Retry with the original ZIPs or choose a complete library."
-        } else if message.contains("改动") {
-            "Choose Repair and save local changes, or move the edited files out of the mods folder first."
-        } else if message.contains("配置") {
-            "Fix LeonidaSub.toml or move it aside, then try again."
-        } else {
-            "Check the selected folder and file permissions, then try again."
-        };
-        format!("{hint}\n\n{message}")
-    } else {
-        message.to_string()
-    };
     unsafe {
         MessageBoxW(
             None,
-            &HSTRING::from(english),
-            if zh() {
-                w!("LeonidaSub 操作失败")
-            } else {
-                w!("LeonidaSub Setup failed")
-            },
+            &HSTRING::from(message),
+            w!("LeonidaSub Setup failed"),
             MB_ICONERROR,
         );
     }
@@ -296,14 +223,11 @@ fn choose(mut folder: Option<PathBuf>) -> Result<Option<Installation>> {
                     .iter()
                     .map(|c| c.mods.display().to_string())
                     .collect::<Vec<_>>();
-                options.push(tr("选择其他目录", "Choose another folder").to_owned());
+                options.push("Choose another folder".to_owned());
                 let labels = options.iter().map(String::as_str).collect::<Vec<_>>();
                 match dialog(
-                    tr("选择正在使用的 ViceHook", "Choose your active ViceHook"),
-                    tr(
-                        "发现多个插件目录，请选择启动游戏所用的那一个。",
-                        "Choose the folder used to start your game.",
-                    ),
+                    "Choose your active ViceHook",
+                    "Choose the folder used to start your game.",
                     &labels,
                     None,
                 )? {
@@ -313,35 +237,21 @@ fn choose(mut folder: Option<PathBuf>) -> Result<Option<Installation>> {
                 }
             }
             Err(e) => format!("{e:#}"),
-            _ => tr(
-                "未找到可用的 ViceHook.dll。",
-                "No compatible ViceHook.dll was found.",
-            )
-            .to_string(),
+            _ => "No compatible ViceHook.dll was found.".to_string(),
         };
         if !detail.is_empty()
             && dialog(
-                tr("需要 ViceHook", "ViceHook is required"),
+                "ViceHook is required",
                 &format!(
-                    "{detail}\n\n{}\nhttps://github.com/0x000NULL/vicehook#install",
-                    tr(
-                        "请先按兼容层说明安装 ViceHook。",
-                        "Install ViceHook for your compatibility layer first."
-                    )
+                    "{detail}\n\nInstall ViceHook for your compatibility layer first.\nhttps://github.com/0x000NULL/vicehook#install"
                 ),
-                &[
-                    tr("选择游戏或插件目录", "Choose a game or mods folder"),
-                    tr("退出", "Exit"),
-                ],
+                &["Choose a game or mods folder", "Exit"],
                 None,
             )? != Some(0)
         {
             return Ok(None);
         }
-        folder = pick(tr(
-            "选择游戏、兼容层或 ViceHook.dll 所在的目录",
-            "Choose the game, compatibility layer or folder containing ViceHook.dll",
-        ))?;
+        folder = pick("Choose the game, compatibility layer or folder containing ViceHook.dll")?;
         if folder.is_none() {
             return Ok(None);
         }
@@ -350,9 +260,9 @@ fn choose(mut folder: Option<PathBuf>) -> Result<Option<Installation>> {
 
 fn action(plan: &Plan) -> &'static str {
     match plan.action() {
-        "reuse" => tr("使用已有四路字幕库","Reuse all four installed subtitle channels."),
-        "extract" => tr("离线安装四路字幕","Install all four subtitle channels offline."),
-        _ => tr("优先使用安装程序旁的 LocalizationPlus 2026.12.7 原版 ZIP，仅下载缺失部分，最多 165 MiB。请预留 3 GiB。","Place the original LocalizationPlus 2026.12.7 ZIPs beside Setup to reuse them. Up to 165 MiB to download. Allow 3 GiB on disk."),
+        "reuse" => "Reuse all four installed subtitle channels.",
+        "extract" => "Install all four subtitle channels offline.",
+        _ => "Place the original LocalizationPlus 2026.12.7 ZIPs beside Setup to reuse them. Up to 165 MiB to download. Allow 3 GiB on disk.",
     }
 }
 
@@ -361,7 +271,7 @@ fn run_install(target: &Installation, plan: &Plan) -> Result<()> {
     thread::scope(|scope| -> Result<()> {
         let worker = scope.spawn(|| {
             let result = install::install(target, plan, |line| {
-                if let Some(message) = status(line, zh()) {
+                if let Some(message) = status(line) {
                     *progress.message.lock().unwrap() = Some(message);
                 }
             });
@@ -369,18 +279,21 @@ fn run_install(target: &Installation, plan: &Plan) -> Result<()> {
             result
         });
         dialog(
-            tr("正在安装 LeonidaSub", "Installing LeonidaSub"),
+            "Installing LeonidaSub",
             action(plan),
-            &[tr("请稍候", "Please wait")],
+            &["Please wait"],
             Some(&progress),
         )?;
-        worker.join().ok().context("安装线程异常退出")??;
+        worker
+            .join()
+            .ok()
+            .context("Installer worker thread exited unexpectedly")??;
         Ok(())
     })?;
     dialog(
-        tr("安装完成","Installation complete"),
-        tr("进入单人游戏后按 End 预览字幕布局，再按一次返回游戏。","In single player, press End to preview your layout. Press it again to return to the game."),
-        &[tr("完成","Done")],
+        "Installation complete",
+        "In single player, press End to preview your layout. Press it again to return to the game.",
+        &["Done"],
         None,
     )?;
     Ok(())
@@ -397,65 +310,50 @@ fn maintenance(target: &Installation, op: Maintenance) -> Result<bool> {
         .join("\n");
     let repair = op == Maintenance::Repair;
     let mut body = format!(
-        "{}\n\n{}",
-        target.mods.display(),
-        tr(
-            "保留配置、字幕库和其他插件。",
-            "Your settings, subtitles and other plugins stay in place."
-        )
+        "{}\n\nYour settings, subtitles and other plugins stay in place.",
+        target.mods.display()
     );
     let button = if repair && !custom.is_empty() {
-        body.push_str(tr(
-            "\n\n下列改动将另存到 LeonidaSub 目录，再恢复安装包中的文件。\n",
+        body.push_str(
             "\n\nSave these edits under LeonidaSub before restoring the packaged files.\n",
-        ));
+        );
         body.push_str(&custom);
-        tr("保留改动并修复", "Save changes and repair")
+        "Save changes and repair"
     } else if repair {
-        tr("修复程序文件", "Repair program files")
+        "Repair program files"
     } else {
         if !custom.is_empty() {
-            body.push_str(tr(
-                "\n\n这些文件有改动，将留在原位。\n",
-                "\n\nThese modified files will remain installed.\n",
-            ));
+            body.push_str("\n\nThese modified files will remain installed.\n");
             body.push_str(&custom);
         }
-        tr("卸载已核实的程序文件", "Remove verified program files")
+        "Remove verified program files"
     };
     let title = if repair {
-        tr("离线修复", "Repair offline")
+        "Repair offline"
     } else {
-        tr("卸载 LeonidaSub", "Uninstall LeonidaSub")
+        "Uninstall LeonidaSub"
     };
-    if dialog(title, &body, &[tr("返回", "Back"), button], None)? != Some(1) {
+    if dialog(title, &body, &["Back", button], None)? != Some(1) {
         return Ok(false);
     }
     let result = install::maintain(target, op, false, repair && !custom.is_empty())?;
-    let mut detail = tr(
-        "配置与字幕库已保留。",
-        "Your settings and subtitles were preserved.",
-    )
-    .to_owned();
+    let mut detail = "Your settings and subtitles were preserved.".to_owned();
     if let Some(path) = result["saved"].as_str() {
-        detail.push_str(tr("\n原文件保存在\n", "\nOriginal files saved in\n"));
+        detail.push_str("\nOriginal files saved in\n");
         detail.push_str(path);
     }
     if !repair && !custom.is_empty() {
-        detail.push_str(tr(
-            "\n以下文件仍在原位，请自行决定是否移出插件目录。\n",
-            "\nReview the edited files still in the mods folder.\n",
-        ));
+        detail.push_str("\nReview the edited files still in the mods folder.\n");
         detail.push_str(&custom);
     }
     dialog(
         if repair {
-            tr("修复完成", "Repair complete")
+            "Repair complete"
         } else {
-            tr("已移除可核实的程序文件", "Verified files removed")
+            "Verified files removed"
         },
         &detail,
-        &[tr("完成", "Done")],
+        &["Done"],
         None,
     )?;
     Ok(true)
@@ -464,7 +362,6 @@ fn maintenance(target: &Installation, op: Maintenance) -> Result<bool> {
 pub fn run(folder: Option<PathBuf>) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        SetThreadUILanguage(if zh() { 0x0804 } else { 0x0409 });
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
     let Some(mut target) = choose(folder)? else {
@@ -475,21 +372,17 @@ pub fn run(folder: Option<PathBuf>) -> Result<()> {
     loop {
         if offer && install::detected(&target.mods) {
             let description = format!(
-                "{}\n{}",
-                target.mods.display(),
-                tr(
-                    "修复与卸载不会更改配置或字幕库。",
-                    "Repair and uninstall keep your settings and subtitles."
-                )
+                "{}\nRepair and uninstall keep your settings and subtitles.",
+                target.mods.display()
             );
             match dialog(
                 &format!("LeonidaSub {}", crate::VERSION),
                 &description,
                 &[
-                    tr("安装或升级", "Install or update"),
-                    tr("离线修复", "Repair offline"),
-                    tr("卸载", "Uninstall"),
-                    tr("更换插件目录", "Change mods folder"),
+                    "Install or update",
+                    "Repair offline",
+                    "Uninstall",
+                    "Change mods folder",
                 ],
                 None,
             )? {
@@ -508,7 +401,7 @@ pub fn run(folder: Option<PathBuf>) -> Result<()> {
                     continue;
                 }
                 Some(3) => {
-                    if let Some(dir) = pick(tr("选择插件目录", "Choose a mods folder"))? {
+                    if let Some(dir) = pick("Choose a mods folder")? {
                         if let Some(next) = choose(Some(dir))? {
                             target = next;
                             manual = None;
@@ -530,43 +423,33 @@ pub fn run(folder: Option<PathBuf>) -> Result<()> {
         };
         let mut details = String::new();
         if let Some(game) = &target.game {
-            details.push_str(&format!("{}　{}\n", tr("游戏", "Game"), game.display()));
+            details.push_str(&format!("Game    {}\n", game.display()));
         }
         details.push_str(&format!(
-            "{}　{}\n{}　{}\n\n{}",
-            tr("插件", "Mods"),
+            "Mods    {}\nLibrary {}\n\n{}",
             target.mods.display(),
-            tr("字幕", "Library"),
             plan.db.display(),
             action(&plan)
         ));
         if plan.original.is_some() {
             details.push_str(if plan.redirect {
-                tr(
-                    "\n备份原配置，只更新字幕库路径。",
-                    "\nSave a copy of your settings and change only the library path.",
-                )
+                "\nSave a copy of your settings and change only the library path."
             } else {
-                tr("\n保留现有配置。", "\nKeep existing settings.")
+                "\nKeep existing settings."
             });
         }
-        let heading = format!("{} LeonidaSub {}", tr("安装", "Install"), crate::VERSION);
+        let heading = format!("Install LeonidaSub {}", crate::VERSION);
         match dialog(
             &heading,
             &details,
-            &[
-                tr("一键安装", "Install"),
-                tr("更换插件目录", "Change mods folder"),
-                tr("选择已有字幕库", "Choose a library"),
-            ],
+            &["Install", "Change mods folder", "Choose a library"],
             None,
         )? {
             Some(0) => return run_install(&target, &plan),
             Some(1) => {
-                if let Some(path) = pick(tr(
-                    "选择游戏、兼容层或 ViceHook.dll 所在的目录",
-                    "Choose the game, compatibility layer or folder containing ViceHook.dll",
-                ))? {
+                if let Some(path) =
+                    pick("Choose the game, compatibility layer or folder containing ViceHook.dll")?
+                {
                     if let Some(chosen) = choose(Some(path))? {
                         target = chosen;
                         offer = true;
@@ -575,10 +458,8 @@ pub fn run(folder: Option<PathBuf>) -> Result<()> {
                 }
             }
             Some(2) => {
-                if let Some(path) = pick(tr(
-                    "选择包含 music、radio、npc 和 police 的目录",
-                    "Choose a folder containing music, radio, npc and police",
-                ))? {
+                if let Some(path) = pick("Choose a folder containing music, radio, npc and police")?
+                {
                     manual = Some(path);
                 }
             }
@@ -593,23 +474,20 @@ mod tests {
 
     #[test]
     fn progress_counts_local_bytes_separately() {
-        let (initial, _) = status("[download] 0 4194304 0 0 0", true).unwrap();
-        assert!(initial.contains("检查本地文件"));
-        let en = status("[download] 1048576 4194304 2097152 524288 1", false).unwrap();
-        assert_eq!(en.1, Some(75));
-        assert!(en.0.contains("2.0 MiB reused") && en.0.contains("Retries 1"));
-        let (cached, position) = status("[download] 0 4194304 4194304 0 0", true).unwrap();
+        let (initial, _) = status("[download] 0 4194304 0 0 0").unwrap();
+        assert!(initial.contains("Checking local files"));
+        let (cached, position) = status("[download] 0 4194304 4194304 0 0").unwrap();
         assert_eq!(position, Some(100));
-        assert!(!cached.contains("连接"));
-        assert!(cached.contains("已复用 4.0 MiB"));
-        let (text, position) = status("[download] 1048576 4194304 2097152 524288 1", true).unwrap();
+        assert!(!cached.contains("connecting"));
+        assert!(cached.contains("4.0 MiB reused"));
+        let (text, position) = status("[download] 1048576 4194304 2097152 524288 1").unwrap();
         assert_eq!(position, Some(75));
-        assert!(text.contains("已复用 2.0 MiB"));
+        assert!(text.contains("2.0 MiB reused"));
         assert!(text.contains("0.50 MiB/s"));
-        assert!(text.contains("已重试 1 次"));
-        assert_eq!(status("[verify]", true).unwrap().1, None);
-        assert!(status("[download] 3 2 1 0 0", true).is_none());
-        assert!(status("[download] 0 0 0 0 0", true).is_none());
-        assert!(status("[download] missing", true).is_none());
+        assert!(text.contains("Retries 1"));
+        assert_eq!(status("[verify]").unwrap().1, None);
+        assert!(status("[download] 3 2 1 0 0").is_none());
+        assert!(status("[download] 0 0 0 0 0").is_none());
+        assert!(status("[download] missing").is_none());
     }
 }

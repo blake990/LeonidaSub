@@ -9,5 +9,9 @@ license.workspace = true
 anyhow.workspace = true
 leonida-core = { path = "../leonida-core" }
 once_cell.workspace = true
+parking_lot.workspace = true
 thiserror.workspace = true
 windows.workspace = true
+
+[build-dependencies]
+cc = "1"

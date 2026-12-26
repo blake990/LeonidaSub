@@ -1,6 +1,5 @@
 use anyhow::Result;
-use leonida_core::{LyricsLine, LyricsPanelState, SubtitleCue};
-use rusqlite::{Connection, OpenFlags};
+use leonida_core::{normalize_english_contractions, LyricsLine, LyricsPanelState, SubtitleCue};
 use rustc_hash::FxHashMap;
 use serde_json::Value;
 use std::path::Path;
@@ -42,27 +41,29 @@ impl MusicIndex {
         let mut cue_count = 0usize;
 
         if sub_path.is_file() {
-            let sub_conn =
-                Connection::open_with_flags(&sub_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let sub_conn = crate::open_immutable_ro(&sub_path)?;
             let mut stmt = sub_conn.prepare_cached(
-                "SELECT audio_id, a, b, COALESCE(src, ''), COALESCE(zh, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
+                "SELECT audio_id, a, b, COALESCE(src, ''), speaker FROM subtitle_cue ORDER BY audio_id, a",
             )?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
+                let source: String = row.get(3)?;
+                if source.trim().is_empty() {
+                    continue;
+                }
                 let audio_id: String = row.get(0)?;
                 let cue = SubtitleCue {
                     start_sec: row.get::<_, f64>(1)? as f32,
                     end_sec: row.get::<_, f64>(2)? as f32,
-                    source: row.get(3)?,
-                    translated: row.get(4)?,
-                    speaker: row.get(5)?,
+                    source: normalize_english_contractions(&source).into_owned(),
+                    speaker: row.get(4)?,
                 };
                 cues_by_audio.entry(audio_id).or_default().push(cue);
                 cue_count += 1;
             }
         }
 
-        let conn = Connection::open_with_flags(&tracks_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let conn = crate::open_immutable_ro(&tracks_path)?;
         let mut stmt = conn.prepare_cached(
             "SELECT n, id, COALESCE(title, ''), COALESCE(duration, 0.0), info FROM tracks",
         )?;
@@ -353,7 +354,6 @@ impl MusicIndex {
                     start_sec: c.start_sec,
                     end_sec: c.end_sec,
                     source: c.source.clone(),
-                    translated: c.translated.clone(),
                     is_active,
                     progress,
                 }
